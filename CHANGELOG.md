@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented in this file.
 
+## 0.9.1
+
+Released on 2026-12-06
+
+### Fixed
+
+- **algorithms:** update default algorithms to openssh 10.6p2
+
+> Regenerate the default algorithms from OpenSSH V_10_6_P2 to follow the
+> latest findings on weaknesses of classical asymmetric algorithms.
+>
+> Add the post-quantum hybrid signature `ssh-mldsa44-ed25519` and its
+> certificate variant `ssh-mldsa44-ed25519-cert` to the suggested host key,
+> CA signature and public key accepted algorithms.
+>
+> Also tidy the package metadata in Cargo.toml.
+
 ## 0.9.0
 
 Released on 2026-10-20

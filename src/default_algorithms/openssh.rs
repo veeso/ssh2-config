@@ -38,6 +38,7 @@ use crate::DefaultAlgorithms;
 /// - `sk-ecdsa-sha2-nistp256-cert-v01@openssh.com`
 /// - `rsa-sha2-512-cert-v01@openssh.com`
 /// - `rsa-sha2-256-cert-v01@openssh.com`
+/// - `ssh-mldsa44-ed25519-cert`
 /// - `ssh-ed25519`
 /// - `ecdsa-sha2-nistp256`
 /// - `ecdsa-sha2-nistp384`
@@ -46,6 +47,7 @@ use crate::DefaultAlgorithms;
 /// - `sk-ecdsa-sha2-nistp256@openssh.com`
 /// - `rsa-sha2-512`
 /// - `rsa-sha2-256`
+/// - `ssh-mldsa44-ed25519`
 ///
 /// ## Message Authentication Code (MAC) algorithms
 ///
@@ -70,6 +72,7 @@ use crate::DefaultAlgorithms;
 /// - `sk-ecdsa-sha2-nistp256@openssh.com`
 /// - `rsa-sha2-512`
 /// - `rsa-sha2-256`
+/// - `ssh-mldsa44-ed25519`
 ///
 /// ## Public Key Accepted algorithms
 ///
@@ -81,6 +84,7 @@ use crate::DefaultAlgorithms;
 /// - `sk-ecdsa-sha2-nistp256-cert-v01@openssh.com`
 /// - `rsa-sha2-512-cert-v01@openssh.com`
 /// - `rsa-sha2-256-cert-v01@openssh.com`
+/// - `ssh-mldsa44-ed25519-cert`
 /// - `ssh-ed25519`
 /// - `ecdsa-sha2-nistp256`
 /// - `ecdsa-sha2-nistp384`
@@ -89,6 +93,7 @@ use crate::DefaultAlgorithms;
 /// - `sk-ecdsa-sha2-nistp256@openssh.com`
 /// - `rsa-sha2-512`
 /// - `rsa-sha2-256`
+/// - `ssh-mldsa44-ed25519`
 ///
 pub fn defaults() -> DefaultAlgorithms {
     DefaultAlgorithms {
@@ -101,6 +106,7 @@ pub fn defaults() -> DefaultAlgorithms {
             "sk-ecdsa-sha2-nistp256@openssh.com".to_string(),
             "rsa-sha2-512".to_string(),
             "rsa-sha2-256".to_string(),
+            "ssh-mldsa44-ed25519".to_string(),
         ],
         ciphers: vec![
             "chacha20-poly1305@openssh.com".to_string(),
@@ -119,6 +125,7 @@ pub fn defaults() -> DefaultAlgorithms {
             "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com".to_string(),
             "rsa-sha2-512-cert-v01@openssh.com".to_string(),
             "rsa-sha2-256-cert-v01@openssh.com".to_string(),
+            "ssh-mldsa44-ed25519-cert".to_string(),
             "ssh-ed25519".to_string(),
             "ecdsa-sha2-nistp256".to_string(),
             "ecdsa-sha2-nistp384".to_string(),
@@ -127,6 +134,7 @@ pub fn defaults() -> DefaultAlgorithms {
             "sk-ecdsa-sha2-nistp256@openssh.com".to_string(),
             "rsa-sha2-512".to_string(),
             "rsa-sha2-256".to_string(),
+            "ssh-mldsa44-ed25519".to_string(),
         ],
         kex_algorithms: vec![
             "mlkem768x25519-sha256".to_string(),
@@ -163,6 +171,7 @@ pub fn defaults() -> DefaultAlgorithms {
             "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com".to_string(),
             "rsa-sha2-512-cert-v01@openssh.com".to_string(),
             "rsa-sha2-256-cert-v01@openssh.com".to_string(),
+            "ssh-mldsa44-ed25519-cert".to_string(),
             "ssh-ed25519".to_string(),
             "ecdsa-sha2-nistp256".to_string(),
             "ecdsa-sha2-nistp384".to_string(),
@@ -171,6 +180,7 @@ pub fn defaults() -> DefaultAlgorithms {
             "sk-ecdsa-sha2-nistp256@openssh.com".to_string(),
             "rsa-sha2-512".to_string(),
             "rsa-sha2-256".to_string(),
+            "ssh-mldsa44-ed25519".to_string(),
         ],
     }
 }

@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 
 use crate::define_parser::parse_defines;
 
-const OPENSSH_TAG: &str = "V_10_5_P1";
+/// The tag of the OpenSSH version to use for cloning the repository.
+///
+/// See <https://github.com/openssh/openssh-portable/tags> for available tags.
+const OPENSSH_TAG: &str = "V_10_6_P2";
 
 /// Default algorithms for ssh.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
