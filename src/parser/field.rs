@@ -19,6 +19,8 @@ mod tests {
         let cases = [
             // active
             ("Host", Field::Host),
+            ("Match", Field::Match),
+            ("MATCH", Field::Match),
             ("HostName", Field::Hostname),
             ("Macs", Field::Macs),
             ("TCPKeepAlive", Field::TCPKeepAlive),
@@ -72,6 +74,7 @@ mod tests {
     fn should_display_canonical_keyword() {
         let cases = [
             ("HostName", "hostname"),
+            ("Match", "match"),
             ("SyslogFacility", "syslogfacility"),
             ("KeepAlive", "tcpkeepalive"),
             ("SmartcardDevice", "pkcs11provider"),
@@ -107,8 +110,8 @@ mod tests {
     }
 
     #[test]
-    fn should_still_reject_match_and_misspellings() {
-        for input in ["Match", "CanonicalizeFallbackLock", "SecruityKeyProvider"] {
+    fn should_still_reject_misspellings() {
+        for input in ["CanonicalizeFallbackLock", "SecruityKeyProvider"] {
             assert!(Field::from_str(input).is_err(), "keyword {input}");
         }
     }

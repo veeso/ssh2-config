@@ -6,7 +6,7 @@ use std::str::FromStr;
 /// Configuration field.
 ///
 /// Generated from the `keywords[]` table of `readconf.c` at OpenSSH tag `V_10_6_P2`,
-/// plus `UseKeychain` from Apple's OpenSSH. `Match` is not included.
+/// plus `UseKeychain` from Apple's OpenSSH.
 #[derive(Debug, Eq, PartialEq)]
 pub enum Field {
     /// `addkeystoagent`
@@ -129,6 +129,8 @@ pub enum Field {
     LogVerbose,
     /// `macs`
     Macs,
+    /// `match`
+    Match,
     /// `nohostauthenticationforlocalhost`
     NoHostAuthenticationForLocalhost,
     /// `numberofpasswordprompts`
@@ -308,6 +310,7 @@ impl FromStr for Field {
             "loglevel" => Ok(Self::LogLevel),
             "logverbose" => Ok(Self::LogVerbose),
             "macs" => Ok(Self::Macs),
+            "match" => Ok(Self::Match),
             "nohostauthenticationforlocalhost" => Ok(Self::NoHostAuthenticationForLocalhost),
             "numberofpasswordprompts" => Ok(Self::NumberOfPasswordPrompts),
             "obscurekeystroketiming" => Ok(Self::ObscureKeystrokeTiming),
@@ -434,6 +437,7 @@ impl fmt::Display for Field {
             Self::LogLevel => "loglevel",
             Self::LogVerbose => "logverbose",
             Self::Macs => "macs",
+            Self::Match => "match",
             Self::NoHostAuthenticationForLocalhost => "nohostauthenticationforlocalhost",
             Self::NumberOfPasswordPrompts => "numberofpasswordprompts",
             Self::ObscureKeystrokeTiming => "obscurekeystroketiming",
@@ -487,7 +491,7 @@ impl fmt::Display for Field {
     }
 }
 
-/// Every keyword that `Field::from_str` accepts but `Host` and `Include`, with a value it parses.
+/// Every keyword that `Field::from_str` accepts but `Host`, `Include`, and `Match`, with a value it parses.
 ///
 /// The value is `None` for the keywords that OpenSSH deprecates, does not support, or ignores.
 #[cfg(test)]

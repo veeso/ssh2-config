@@ -36,6 +36,15 @@ log = "0.4"
 thiserror = "2"
 wildmatch = "2"
 
+[target.'cfg(any(unix, windows))'.dependencies]
+dns-lookup = "4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+
 [dev-dependencies]
 env_logger = "0.11"
 pretty_assertions = "1"
