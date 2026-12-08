@@ -2,6 +2,30 @@
 
 All notable changes to this project are documented in this file.
 
+## 0.10.0
+
+Released on 2026-12-08
+
+### Breaking changes
+
+- **parser:** parse every openssh option from readconf.c (#73)
+
+> HostParams is non_exhaustive and has a field for every OpenSSH option. add_keys_to_agent, forward_agent, certificate_file, pubkey_authentication, and tcp_keep_alive have new types that hold every value OpenSSH accepts. RemoteForwardListen and RemoteForwardDestination are renamed ForwardListen and ForwardDestination, and SshParserError::InvalidRemoteForward is renamed InvalidForward. ParseRule::ALLOW_UNSUPPORTED_FIELDS and SshParserError::UnsupportedField are removed, and an invalid value for any option now fails parsing.
+
+- **parser:** support match blocks (#74)
+
+> Host has a new public criteria field, and SshParserError has the new MissingMatchArgument, MatchAllNotAlone, UnsupportedMatchCriterion and InvalidLocalNetwork variants.
+
+### Added
+
+- Breaking: **parser:** parse every openssh option from readconf.c (#73)
+
+> The parser's option list was written by hand and fell behind OpenSSH releases, and most options were only kept as raw strings when ParseRule::ALLOW_UNSUPPORTED_FIELDS was set. The reload-ssh-algo build now reads readconf.c at the tracked OpenSSH tag and generates both the Field enum and HostParams, which has a typed field for every option. The value parser of each option is inferred from the switch in readconf.c, multistate options become enums built from readconf.c's tables, and a small table covers options with their own parsing code, backed by hand-written types such as AddKeysToAgent, LocalForward, and RekeyLimit. Generation fails when that table is stale. Aliases set the same value as their main keyword, time options accept OpenSSH time formats and none, and deprecated, unsupported, and ignored keywords always land in unsupported_fields. The serializer is generated from the same table, so BindAddress, BindInterface, and IdentityFile are now written correctly, and algorithm lists are written with their algorithms instead of only their +, - or ^ prefix. The just recipes are generate_openssh_sources and check_openssh_sources, and no formatter runs on the generated files.
+
+- Breaking: **parser:** support match blocks (#74)
+
+> Match lines now start their own block, so their settings no longer leak into the Host block above them, and strict parsing accepts them. Queries evaluate the all, host, originalhost, user, localuser, canonical and final criteria the way OpenSSH does, including the final pass requested by Match final. SshConfig::query_with takes the remote and local user through the new HostQuery builder. Criteria the library cannot check (exec, localnetwork, tagged, command, version, sessiontype) are decided by a hook set with SshConfig::match_hook; without one, their blocks never apply. Include inside a Match block is conditional, and serializing a configuration keeps its Match blocks.
+
 ## 0.9.2
 
 Released on 2026-12-08
