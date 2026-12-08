@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use dirs::home_dir;
 use ssh2::{MethodType, Session};
-use ssh2_config::{HostParams, ParseRule, SshConfig};
+use ssh2_config::{HostParams, ParseRule, SshConfig, TcpKeepAlive};
 
 fn main() {
     // get args
@@ -134,8 +134,10 @@ fn configure_session(session: &mut Session, params: &HostParams) {
         println!("compression: {}", compress);
         session.set_compress(compress);
     }
-    if params.tcp_keep_alive.unwrap_or(false)
-        && let Some(interval) = params.server_alive_interval
+    if matches!(
+        params.tcp_keep_alive,
+        Some(TcpKeepAlive::Yes | TcpKeepAlive::All)
+    ) && let Some(interval) = params.server_alive_interval
     {
         let interval = interval.as_secs() as u32;
         println!("keepalive interval: {} seconds", interval);

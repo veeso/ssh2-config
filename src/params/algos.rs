@@ -189,8 +189,9 @@ impl FromStr for AlgorithmsRule {
 
 impl fmt::Display for AlgorithmsRule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let op = self.op();
-        write!(f, "{op}")
+        let (Self::Append(algos) | Self::Head(algos) | Self::Exclude(algos) | Self::Set(algos)) =
+            self;
+        write!(f, "{op}{algos}", op = self.op(), algos = algos.join(","))
     }
 }
 
@@ -372,9 +373,9 @@ mod tests {
         let rule = AlgorithmsRule::from_str("+aes256-ctr").expect("failed to parse");
         algos.apply(rule);
 
-        // Display should show the rule prefix
+        // Display shows the rule, so the parser reads it back
         let display = algos.to_string();
-        assert_eq!(display, "+");
+        assert_eq!(display, "+aes256-ctr");
     }
 
     #[test]
@@ -387,16 +388,16 @@ mod tests {
     #[test]
     fn test_algorithms_rule_display() {
         let append = AlgorithmsRule::from_str("+algo").expect("failed to parse");
-        assert_eq!(append.to_string(), "+");
+        assert_eq!(append.to_string(), "+algo");
 
         let head = AlgorithmsRule::from_str("^algo").expect("failed to parse");
-        assert_eq!(head.to_string(), "^");
+        assert_eq!(head.to_string(), "^algo");
 
         let exclude = AlgorithmsRule::from_str("-algo").expect("failed to parse");
-        assert_eq!(exclude.to_string(), "-");
+        assert_eq!(exclude.to_string(), "-algo");
 
         let set = AlgorithmsRule::from_str("algo").expect("failed to parse");
-        assert_eq!(set.to_string(), "");
+        assert_eq!(set.to_string(), "algo");
     }
 
     #[test]

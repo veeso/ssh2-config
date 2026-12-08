@@ -24,7 +24,8 @@ just lint "-- -D warnings"         # Run Clippy and deny warnings.
 just doc                           # Build documentation and deny warnings.
 just deny                          # Audit dependencies with cargo-deny.
 just scan_secrets                  # Scan the repository with TruffleHog.
-just check_default_algorithms      # Verify generated OpenSSH algorithms.
+just generate_openssh_sources      # Regenerate all three OpenSSH source files.
+just check_openssh_sources         # Verify generated OpenSSH algorithms and options.
 just check                         # Run the complete local quality gate.
 just changelog_preview 0.8.0       # Preview an unreleased changelog.
 just changelog 0.8.0               # Generate CHANGELOG.md.
@@ -61,12 +62,27 @@ global directives and matching `Host` blocks.
   list operations.
 - `src/host.rs` implements wildcard and negated host matching.
 - `src/serializer.rs` writes parsed configurations back to OpenSSH syntax.
-- `build/` regenerates `src/default_algorithms/openssh.rs` from a pinned
-  OpenSSH source tag when the `reload-ssh-algo` feature is enabled.
 
-The `reload-ssh-algo` feature is intentionally excluded from general lint and
-documentation recipes: enabling it clones OpenSSH and rewrites generated
-source. Use `just check_default_algorithms` for that path.
+Never edit these three generated files manually.
+
+- `src/default_algorithms/openssh.rs` contains algorithms from `myproposal.h`.
+- `src/parser/field/openssh.rs` contains the keywords from `readconf.c`.
+- `src/params/host_params.rs` contains typed fields and their parsers, merge
+  rules, and serialization, derived from `readconf.c` and `ssh_config.5`.
+
+Change the generator under `build/` or update `OPENSSH_TAG` in
+`build/openssh.rs`, then run `just generate_openssh_sources`.
+Run `just check_openssh_sources` to verify the generated files.
+General lint and documentation recipes exclude the `reload-ssh-algo` feature
+because enabling it clones OpenSSH and rewrites all three files.
+
+The generator infers option parsers from the `switch` in `readconf.c`.
+`bespoke_kinds()`, `refined_kinds()`, `ALGORITHM_DEFAULTS`,
+`MULTISTATE_TYPES`, and `FIELD_NAME_OVERRIDES` in `build/readconf.rs` cover
+what it cannot infer. Generation fails if a bespoke parser, refinement, or
+algorithm default refers to an opcode that is no longer active.
+Hand-written option types live in `src/params/values.rs`
+and `src/params/forward.rs`, and their parsers in `src/parser/value.rs`.
 
 ## Tooling
 

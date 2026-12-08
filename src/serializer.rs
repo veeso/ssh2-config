@@ -50,190 +50,7 @@ impl SshConfigSerializer<'_> {
     ) -> fmt::Result {
         let padding = if nested { "    " } else { "" };
 
-        if let Some(value) = params.bind_address.as_ref() {
-            writeln!(f, "{padding}Hostname {value}",)?;
-        }
-        if let Some(add_keys_to_agent) = params.add_keys_to_agent.as_ref() {
-            writeln!(
-                f,
-                "{padding}AddKeysToAgent {}",
-                if *add_keys_to_agent { "yes" } else { "no" }
-            )?;
-        }
-        if let Some(value) = params.bind_interface.as_ref() {
-            writeln!(f, "{padding}BindAddress {value}",)?;
-        }
-        if !params.ca_signature_algorithms.is_default() {
-            writeln!(
-                f,
-                "{padding}CASignatureAlgorithms {ca_signature_algorithms}",
-                padding = padding,
-                ca_signature_algorithms = params.ca_signature_algorithms
-            )?;
-        }
-        if let Some(certificate_file) = params.certificate_file.as_ref() {
-            writeln!(f, "{padding}CertificateFile {}", certificate_file.display())?;
-        }
-        if !params.ciphers.is_default() {
-            writeln!(
-                f,
-                "{padding}Ciphers {ciphers}",
-                padding = padding,
-                ciphers = params.ciphers
-            )?;
-        }
-        if let Some(value) = params.compression.as_ref() {
-            writeln!(
-                f,
-                "{padding}Compression {}",
-                if *value { "yes" } else { "no" }
-            )?;
-        }
-        if let Some(connection_attempts) = params.connection_attempts {
-            writeln!(f, "{padding}ConnectionAttempts {connection_attempts}",)?;
-        }
-        if let Some(connect_timeout) = params.connect_timeout {
-            writeln!(f, "{padding}ConnectTimeout {}", connect_timeout.as_secs())?;
-        }
-        if let Some(forward_agent) = params.forward_agent.as_ref() {
-            writeln!(
-                f,
-                "{padding}ForwardAgent {}",
-                if *forward_agent { "yes" } else { "no" }
-            )?;
-        }
-        if !params.host_key_algorithms.is_default() {
-            writeln!(
-                f,
-                "{padding}HostKeyAlgorithms {host_key_algorithms}",
-                padding = padding,
-                host_key_algorithms = params.host_key_algorithms
-            )?;
-        }
-        if let Some(host_name) = params.host_name.as_ref() {
-            writeln!(f, "{padding}HostName {host_name}",)?;
-        }
-        if let Some(identity_file) = params.identity_file.as_ref() {
-            writeln!(
-                f,
-                "{padding}IdentityFile {}",
-                identity_file
-                    .iter()
-                    .map(|p| p.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            )?;
-        }
-        if let Some(ignore_unknown) = params.ignore_unknown.as_ref() {
-            writeln!(
-                f,
-                "{padding}IgnoreUnknown {}",
-                ignore_unknown
-                    .iter()
-                    .map(|p| p.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            )?;
-        }
-        if !params.kex_algorithms.is_default() {
-            writeln!(
-                f,
-                "{padding}KexAlgorithms {kex_algorithms}",
-                padding = padding,
-                kex_algorithms = params.kex_algorithms
-            )?;
-        }
-        if !params.mac.is_default() {
-            writeln!(
-                f,
-                "{padding}MACs {mac}",
-                padding = padding,
-                mac = params.mac
-            )?;
-        }
-        if let Some(port) = params.port {
-            writeln!(f, "{padding}Port {port}", port = port)?;
-        }
-        if let Some(proxy_jump) = params.proxy_jump.as_ref() {
-            writeln!(
-                f,
-                "{padding}ProxyJump {}",
-                proxy_jump
-                    .iter()
-                    .map(|p| p.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            )?;
-        }
-        if !params.pubkey_accepted_algorithms.is_default() {
-            writeln!(
-                f,
-                "{padding}PubkeyAcceptedAlgorithms {pubkey_accepted_algorithms}",
-                padding = padding,
-                pubkey_accepted_algorithms = params.pubkey_accepted_algorithms
-            )?;
-        }
-        if let Some(pubkey_authentication) = params.pubkey_authentication.as_ref() {
-            writeln!(
-                f,
-                "{padding}PubkeyAuthentication {}",
-                if *pubkey_authentication { "yes" } else { "no" }
-            )?;
-        }
-        for remote_forward in &params.remote_forward {
-            writeln!(f, "{padding}RemoteForward {remote_forward}",)?;
-        }
-        if let Some(server_alive_interval) = params.server_alive_interval {
-            writeln!(
-                f,
-                "{padding}ServerAliveInterval {}",
-                server_alive_interval.as_secs()
-            )?;
-        }
-        if let Some(tcp_keep_alive) = params.tcp_keep_alive.as_ref() {
-            writeln!(
-                f,
-                "{padding}TCPKeepAlive {}",
-                if *tcp_keep_alive { "yes" } else { "no" }
-            )?;
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(use_keychain) = params.use_keychain.as_ref() {
-            writeln!(
-                f,
-                "{padding}UseKeychain {}",
-                if *use_keychain { "yes" } else { "no" }
-            )?;
-        }
-        if let Some(user) = params.user.as_ref() {
-            writeln!(f, "{padding}User {user}",)?;
-        }
-        for (field, value) in &params.ignored_fields {
-            writeln!(
-                f,
-                "{padding}{field} {value}",
-                field = field,
-                value = value
-                    .iter()
-                    .map(|v| v.to_string())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            )?;
-        }
-        for (field, value) in &params.unsupported_fields {
-            writeln!(
-                f,
-                "{padding}{field} {value}",
-                field = field,
-                value = value
-                    .iter()
-                    .map(|v| v.to_string())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            )?;
-        }
-
-        Ok(())
+        params.serialize(f, padding)
     }
 }
 
@@ -250,7 +67,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        DefaultAlgorithms, HostClause, RemoteForward, RemoteForwardDestination, RemoteForwardListen,
+        AddKeysToAgent, DefaultAlgorithms, ForwardAgent, ForwardDestination, ForwardListen,
+        HostClause, LocalForward, PubkeyAuthentication, RemoteForward, StrictHostKeyChecking,
+        TcpKeepAlive,
     };
 
     #[test]
@@ -298,20 +117,20 @@ mod tests {
     fn serialize_remote_forward_variants() {
         let mut params = HostParams::new(&DefaultAlgorithms::empty());
         params.remote_forward = vec![
-            RemoteForward::new(RemoteForwardListen::Port(8080), None),
+            RemoteForward::new(ForwardListen::Port(8080), None),
             RemoteForward::new(
-                RemoteForwardListen::Host {
+                ForwardListen::Host {
                     host: "::1".to_string(),
                     port: 8081,
                 },
-                Some(RemoteForwardDestination::Host {
+                Some(ForwardDestination::Host {
                     host: "localhost".to_string(),
                     port: 80,
                 }),
             ),
             RemoteForward::new(
-                RemoteForwardListen::UnixSocket(PathBuf::from("/tmp/remote socket")),
-                Some(RemoteForwardDestination::UnixSocket(PathBuf::from(
+                ForwardListen::UnixSocket(PathBuf::from("/tmp/remote socket")),
+                Some(ForwardDestination::UnixSocket(PathBuf::from(
                     "/tmp/local.sock",
                 ))),
             ),
@@ -354,22 +173,46 @@ mod tests {
 
         let mut params = HostParams::new(&DefaultAlgorithms::empty());
         params.bind_address = Some("10.0.0.1".to_string());
-        params.add_keys_to_agent = Some(true);
+        params.add_keys_to_agent = Some(AddKeysToAgent::Yes { lifetime: None });
         params.bind_interface = Some("eth0".to_string());
-        params.certificate_file = Some(PathBuf::from("/path/to/cert"));
+        params.certificate_file = Some(vec![PathBuf::from("/path/to/cert")]);
         params.compression = Some(true);
         params.connection_attempts = Some(3);
         params.connect_timeout = Some(Duration::from_secs(30));
-        params.forward_agent = Some(true);
+        params.forward_agent = Some(ForwardAgent::Yes);
+        params.forward_x11 = Some(true);
+        params.strict_host_key_checking = Some(StrictHostKeyChecking::AcceptNew);
+        params.forward_x11_timeout = Some(Duration::from_secs(90));
+        params.control_path = Some("/tmp/ssh %C".to_string());
+        params.send_env = vec!["LANG".to_string(), "LC_*".to_string()];
+        params.local_forward = vec![
+            LocalForward::new(
+                ForwardListen::Port(8080),
+                ForwardDestination::Host {
+                    host: "localhost".to_string(),
+                    port: 80,
+                },
+            ),
+            LocalForward::new(
+                ForwardListen::Port(9090),
+                ForwardDestination::Host {
+                    host: "localhost".to_string(),
+                    port: 90,
+                },
+            ),
+        ];
         params.host_name = Some("real-host.com".to_string());
-        params.identity_file = Some(vec![PathBuf::from("/path/to/id")]);
+        params.identity_file = Some(vec![
+            PathBuf::from("/path/to/id"),
+            PathBuf::from("/path/to/id2"),
+        ]);
         params.ignore_unknown = Some(vec!["Field1".to_string(), "Field2".to_string()]);
         params.port = Some(22);
         params.proxy_jump = Some(vec!["jump1".to_string(), "jump2".to_string()]);
-        params.pubkey_authentication = Some(false);
-        params.remote_forward = vec![RemoteForward::new(RemoteForwardListen::Port(8080), None)];
+        params.pubkey_authentication = Some(PubkeyAuthentication::No);
+        params.remote_forward = vec![RemoteForward::new(ForwardListen::Port(8080), None)];
         params.server_alive_interval = Some(Duration::from_secs(60));
-        params.tcp_keep_alive = Some(false);
+        params.tcp_keep_alive = Some(TcpKeepAlive::No);
         #[cfg(target_os = "macos")]
         {
             params.use_keychain = Some(true);
@@ -390,16 +233,24 @@ mod tests {
         let output = SshConfig::from_hosts(vec![host]).to_string();
 
         assert!(output.contains("Host test-host"));
-        assert!(output.contains("Hostname 10.0.0.1"));
+        assert!(output.contains("BindAddress 10.0.0.1"));
+        assert!(output.contains("BindInterface eth0"));
         assert!(output.contains("AddKeysToAgent yes"));
-        assert!(output.contains("BindAddress eth0"));
         assert!(output.contains("CertificateFile /path/to/cert"));
         assert!(output.contains("Compression yes"));
         assert!(output.contains("ConnectionAttempts 3"));
         assert!(output.contains("ConnectTimeout 30"));
         assert!(output.contains("ForwardAgent yes"));
-        assert!(output.contains("HostName real-host.com"));
-        assert!(output.contains("IdentityFile /path/to/id"));
+        assert!(output.contains("Hostname real-host.com"));
+        assert!(output.contains("IdentityFile /path/to/id\n"));
+        assert!(output.contains("IdentityFile /path/to/id2\n"));
+        assert!(output.contains("ForwardX11 yes"));
+        assert!(output.contains("StrictHostKeyChecking accept-new"));
+        assert!(output.contains("ForwardX11Timeout 90"));
+        assert!(output.contains("ControlPath \"/tmp/ssh %C\""));
+        assert!(output.contains("SendEnv LANG LC_*"));
+        assert!(output.contains("LocalForward 8080 localhost:80\n"));
+        assert!(output.contains("LocalForward 9090 localhost:90\n"));
         assert!(output.contains("IgnoreUnknown Field1,Field2"));
         assert!(output.contains("Port 22"));
         assert!(output.contains("ProxyJump jump1,jump2"));
@@ -449,11 +300,11 @@ Host algo-host
     #[test]
     fn serialize_boolean_fields_as_no() {
         let mut params = HostParams::new(&DefaultAlgorithms::empty());
-        params.add_keys_to_agent = Some(false);
+        params.add_keys_to_agent = Some(AddKeysToAgent::No);
         params.compression = Some(false);
-        params.forward_agent = Some(false);
-        params.tcp_keep_alive = Some(false);
-        params.pubkey_authentication = Some(false);
+        params.forward_agent = Some(ForwardAgent::No);
+        params.tcp_keep_alive = Some(TcpKeepAlive::No);
+        params.pubkey_authentication = Some(PubkeyAuthentication::No);
         #[cfg(target_os = "macos")]
         {
             params.use_keychain = Some(false);
