@@ -6,8 +6,12 @@ use std::fmt;
 use std::str::FromStr;
 
 /// Configuration field.
-/// This enum defines ALL THE SUPPORTED fields in ssh config,
-/// as described at <http://man.openbsd.org/OpenBSD-current/man5/ssh_config.5>.
+///
+/// The variants follow the keyword table (`keywords[]`) of `readconf.c` at
+/// OpenSSH tag `V_10_6_P2`, except `Match`. Most keyword aliases accepted by
+/// OpenSSH are parsed into the variant of their canonical keyword; the legacy
+/// `PubkeyAcceptedKeyTypes` and `HostbasedKeyTypes` keywords keep variants of
+/// their own and are not implemented.
 /// Only a few of them are implemented, as described in `HostParams` struct.
 #[derive(Debug, Eq, PartialEq)]
 pub enum Field {
@@ -40,21 +44,27 @@ pub enum Field {
     User,
     // -- not implemented
     AddressFamily,
+    AFSTokenPassing,
     BatchMode,
     CanonicalDomains,
-    CanonicalizeFallbackLock,
+    CanonicalizeFallbackLocal,
     CanonicalizeHostname,
     CanonicalizeMaxDots,
     CanonicalizePermittedCNAMEs,
+    ChannelTimeout,
     CheckHostIP,
+    Cipher,
     ClearAllForwardings,
+    CompressionLevel,
     ControlMaster,
     ControlPath,
     ControlPersist,
     DynamicForward,
+    EnableEscapeCommandline,
     EnableSSHKeysign,
     EscapeChar,
     ExitOnForwardFailure,
+    FallBackToRsh,
     FingerprintHash,
     ForkAfterAuthentication,
     ForwardX11,
@@ -62,6 +72,7 @@ pub enum Field {
     ForwardX11Trusted,
     GatewayPorts,
     GlobalKnownHostsFile,
+    GlobalKnownHostsFile2,
     GSSAPIAuthentication,
     GSSAPIDelegateCredentials,
     HashKnownHosts,
@@ -75,6 +86,8 @@ pub enum Field {
     IPQoS,
     KbdInteractiveAuthentication,
     KbdInteractiveDevices,
+    KerberosAuthentication,
+    KerberosTGTPassing,
     KnownHostsCommand,
     LocalCommand,
     LocalForward,
@@ -82,30 +95,48 @@ pub enum Field {
     LogVerbose,
     NoHostAuthenticationForLocalhost,
     NumberOfPasswordPrompts,
+    ObscureKeystrokeTiming,
     PasswordAuthentication,
     PermitLocalCommand,
     PermitRemoteOpen,
     PKCS11Provider,
     PreferredAuthentications,
+    Protocol,
     ProxyCommand,
     ProxyUseFdpass,
     PubkeyAcceptedKeyTypes,
+    RefuseConnection,
     RekeyLimit,
+    RemoteCommand,
     RequestTTY,
+    RequiredRSASize,
     RevokedHostKeys,
-    SecruityKeyProvider,
+    RhostsAuthentication,
+    RhostsRSAAuthentication,
+    RSAAuthentication,
+    SecurityKeyProvider,
     SendEnv,
     ServerAliveCountMax,
     SessionType,
     SetEnv,
     StdinNull,
     StreamLocalBindMask,
+    StreamLocalBindUnlink,
     StrictHostKeyChecking,
     SyslogFacility,
+    Tag,
+    Tunnel,
+    TunnelDevice,
     UpdateHostKeys,
+    UsePrivilegedPort,
     UserKnownHostsFile,
+    UserKnownHostsFile2,
+    UseRoaming,
+    UseRsh,
     VerifyHostKeyDNS,
+    VersionAddendum,
     VisualHostKey,
+    WarnWeakCrypto,
     XAuthLocation,
 }
 
@@ -127,37 +158,43 @@ impl FromStr for Field {
             "forwardagent" => Ok(Self::ForwardAgent),
             "hostkeyalgorithms" => Ok(Self::HostKeyAlgorithms),
             "hostname" => Ok(Self::HostName),
-            "identityfile" => Ok(Self::IdentityFile),
+            "identityfile" | "identityfile2" => Ok(Self::IdentityFile),
             "ignoreunknown" => Ok(Self::IgnoreUnknown),
             "kexalgorithms" => Ok(Self::KexAlgorithms),
             "macs" => Ok(Self::Mac),
             "port" => Ok(Self::Port),
             "proxyjump" => Ok(Self::ProxyJump),
             "pubkeyacceptedalgorithms" => Ok(Self::PubkeyAcceptedAlgorithms),
-            "pubkeyauthentication" => Ok(Self::PubkeyAuthentication),
+            "pubkeyauthentication" | "dsaauthentication" => Ok(Self::PubkeyAuthentication),
             "remoteforward" => Ok(Self::RemoteForward),
             "serveraliveinterval" => Ok(Self::ServerAliveInterval),
-            "tcpkeepalive" => Ok(Self::TcpKeepAlive),
+            "tcpkeepalive" | "keepalive" => Ok(Self::TcpKeepAlive),
             #[cfg(target_os = "macos")]
             "usekeychain" => Ok(Self::UseKeychain),
             "user" => Ok(Self::User),
             // -- not implemented fields
             "addressfamily" => Ok(Self::AddressFamily),
+            "afstokenpassing" => Ok(Self::AFSTokenPassing),
             "batchmode" => Ok(Self::BatchMode),
             "canonicaldomains" => Ok(Self::CanonicalDomains),
-            "canonicalizefallbacklock" => Ok(Self::CanonicalizeFallbackLock),
+            "canonicalizefallbacklocal" => Ok(Self::CanonicalizeFallbackLocal),
             "canonicalizehostname" => Ok(Self::CanonicalizeHostname),
             "canonicalizemaxdots" => Ok(Self::CanonicalizeMaxDots),
             "canonicalizepermittedcnames" => Ok(Self::CanonicalizePermittedCNAMEs),
+            "channeltimeout" => Ok(Self::ChannelTimeout),
             "checkhostip" => Ok(Self::CheckHostIP),
+            "cipher" => Ok(Self::Cipher),
             "clearallforwardings" => Ok(Self::ClearAllForwardings),
+            "compressionlevel" => Ok(Self::CompressionLevel),
             "controlmaster" => Ok(Self::ControlMaster),
             "controlpath" => Ok(Self::ControlPath),
             "controlpersist" => Ok(Self::ControlPersist),
             "dynamicforward" => Ok(Self::DynamicForward),
+            "enableescapecommandline" => Ok(Self::EnableEscapeCommandline),
             "enablesshkeysign" => Ok(Self::EnableSSHKeysign),
             "escapechar" => Ok(Self::EscapeChar),
             "exitonforwardfailure" => Ok(Self::ExitOnForwardFailure),
+            "fallbacktorsh" => Ok(Self::FallBackToRsh),
             "fingerprinthash" => Ok(Self::FingerprintHash),
             "forkafterauthentication" => Ok(Self::ForkAfterAuthentication),
             "forwardx11" => Ok(Self::ForwardX11),
@@ -165,6 +202,7 @@ impl FromStr for Field {
             "forwardx11trusted" => Ok(Self::ForwardX11Trusted),
             "gatewayports" => Ok(Self::GatewayPorts),
             "globalknownhostsfile" => Ok(Self::GlobalKnownHostsFile),
+            "globalknownhostsfile2" => Ok(Self::GlobalKnownHostsFile2),
             "gssapiauthentication" => Ok(Self::GSSAPIAuthentication),
             "gssapidelegatecredentials" => Ok(Self::GSSAPIDelegateCredentials),
             "hashknownhosts" => Ok(Self::HashKnownHosts),
@@ -176,8 +214,13 @@ impl FromStr for Field {
             "identityagent" => Ok(Self::IdentityAgent),
             "include" => Ok(Self::Include),
             "ipqos" => Ok(Self::IPQoS),
-            "kbdinteractiveauthentication" => Ok(Self::KbdInteractiveAuthentication),
+            "kbdinteractiveauthentication"
+            | "challengeresponseauthentication"
+            | "skeyauthentication"
+            | "tisauthentication" => Ok(Self::KbdInteractiveAuthentication),
             "kbdinteractivedevices" => Ok(Self::KbdInteractiveDevices),
+            "kerberosauthentication" => Ok(Self::KerberosAuthentication),
+            "kerberostgtpassing" => Ok(Self::KerberosTGTPassing),
             "knownhostscommand" => Ok(Self::KnownHostsCommand),
             "localcommand" => Ok(Self::LocalCommand),
             "localforward" => Ok(Self::LocalForward),
@@ -185,30 +228,48 @@ impl FromStr for Field {
             "logverbose" => Ok(Self::LogVerbose),
             "nohostauthenticationforlocalhost" => Ok(Self::NoHostAuthenticationForLocalhost),
             "numberofpasswordprompts" => Ok(Self::NumberOfPasswordPrompts),
+            "obscurekeystroketiming" => Ok(Self::ObscureKeystrokeTiming),
             "passwordauthentication" => Ok(Self::PasswordAuthentication),
             "permitlocalcommand" => Ok(Self::PermitLocalCommand),
             "permitremoteopen" => Ok(Self::PermitRemoteOpen),
-            "pkcs11provider" => Ok(Self::PKCS11Provider),
+            "pkcs11provider" | "smartcarddevice" => Ok(Self::PKCS11Provider),
             "preferredauthentications" => Ok(Self::PreferredAuthentications),
+            "protocol" => Ok(Self::Protocol),
             "proxycommand" => Ok(Self::ProxyCommand),
             "proxyusefdpass" => Ok(Self::ProxyUseFdpass),
             "pubkeyacceptedkeytypes" => Ok(Self::PubkeyAcceptedKeyTypes),
+            "refuseconnection" => Ok(Self::RefuseConnection),
             "rekeylimit" => Ok(Self::RekeyLimit),
+            "remotecommand" => Ok(Self::RemoteCommand),
             "requesttty" => Ok(Self::RequestTTY),
+            "requiredrsasize" => Ok(Self::RequiredRSASize),
             "revokedhostkeys" => Ok(Self::RevokedHostKeys),
-            "secruitykeyprovider" => Ok(Self::SecruityKeyProvider),
+            "rhostsauthentication" => Ok(Self::RhostsAuthentication),
+            "rhostsrsaauthentication" => Ok(Self::RhostsRSAAuthentication),
+            "rsaauthentication" => Ok(Self::RSAAuthentication),
+            "securitykeyprovider" => Ok(Self::SecurityKeyProvider),
             "sendenv" => Ok(Self::SendEnv),
             "serveralivecountmax" => Ok(Self::ServerAliveCountMax),
             "sessiontype" => Ok(Self::SessionType),
             "setenv" => Ok(Self::SetEnv),
             "stdinnull" => Ok(Self::StdinNull),
             "streamlocalbindmask" => Ok(Self::StreamLocalBindMask),
+            "streamlocalbindunlink" => Ok(Self::StreamLocalBindUnlink),
             "stricthostkeychecking" => Ok(Self::StrictHostKeyChecking),
             "syslogfacility" => Ok(Self::SyslogFacility),
+            "tag" => Ok(Self::Tag),
+            "tunnel" => Ok(Self::Tunnel),
+            "tunneldevice" => Ok(Self::TunnelDevice),
             "updatehostkeys" => Ok(Self::UpdateHostKeys),
+            "useprivilegedport" => Ok(Self::UsePrivilegedPort),
             "userknownhostsfile" => Ok(Self::UserKnownHostsFile),
+            "userknownhostsfile2" => Ok(Self::UserKnownHostsFile2),
+            "useroaming" => Ok(Self::UseRoaming),
+            "usersh" => Ok(Self::UseRsh),
             "verifyhostkeydns" => Ok(Self::VerifyHostKeyDNS),
+            "versionaddendum" => Ok(Self::VersionAddendum),
             "visualhostkey" => Ok(Self::VisualHostKey),
+            "warnweakcrypto" => Ok(Self::WarnWeakCrypto),
             "xauthlocation" => Ok(Self::XAuthLocation),
             // -- unknwon field
             _ => Err(s.to_string()),
@@ -248,21 +309,27 @@ impl fmt::Display for Field {
             Self::User => "user",
             // Continuation of the rest of the enum variants
             Self::AddressFamily => "addressfamily",
+            Self::AFSTokenPassing => "afstokenpassing",
             Self::BatchMode => "batchmode",
             Self::CanonicalDomains => "canonicaldomains",
-            Self::CanonicalizeFallbackLock => "canonicalizefallbacklock",
+            Self::CanonicalizeFallbackLocal => "canonicalizefallbacklocal",
             Self::CanonicalizeHostname => "canonicalizehostname",
             Self::CanonicalizeMaxDots => "canonicalizemaxdots",
             Self::CanonicalizePermittedCNAMEs => "canonicalizepermittedcnames",
+            Self::ChannelTimeout => "channeltimeout",
             Self::CheckHostIP => "checkhostip",
+            Self::Cipher => "cipher",
             Self::ClearAllForwardings => "clearallforwardings",
+            Self::CompressionLevel => "compressionlevel",
             Self::ControlMaster => "controlmaster",
             Self::ControlPath => "controlpath",
             Self::ControlPersist => "controlpersist",
             Self::DynamicForward => "dynamicforward",
+            Self::EnableEscapeCommandline => "enableescapecommandline",
             Self::EnableSSHKeysign => "enablesshkeysign",
             Self::EscapeChar => "escapechar",
             Self::ExitOnForwardFailure => "exitonforwardfailure",
+            Self::FallBackToRsh => "fallbacktorsh",
             Self::FingerprintHash => "fingerprinthash",
             Self::ForkAfterAuthentication => "forkafterauthentication",
             Self::ForwardX11 => "forwardx11",
@@ -270,6 +337,7 @@ impl fmt::Display for Field {
             Self::ForwardX11Trusted => "forwardx11trusted",
             Self::GatewayPorts => "gatewayports",
             Self::GlobalKnownHostsFile => "globalknownhostsfile",
+            Self::GlobalKnownHostsFile2 => "globalknownhostsfile2",
             Self::GSSAPIAuthentication => "gssapiauthentication",
             Self::GSSAPIDelegateCredentials => "gssapidelegatecredentials",
             Self::HashKnownHosts => "hashknownhosts",
@@ -283,6 +351,8 @@ impl fmt::Display for Field {
             Self::IPQoS => "ipqos",
             Self::KbdInteractiveAuthentication => "kbdinteractiveauthentication",
             Self::KbdInteractiveDevices => "kbdinteractivedevices",
+            Self::KerberosAuthentication => "kerberosauthentication",
+            Self::KerberosTGTPassing => "kerberostgtpassing",
             Self::KnownHostsCommand => "knownhostscommand",
             Self::LocalCommand => "localcommand",
             Self::LocalForward => "localforward",
@@ -290,30 +360,48 @@ impl fmt::Display for Field {
             Self::LogVerbose => "logverbose",
             Self::NoHostAuthenticationForLocalhost => "nohostauthenticationforlocalhost",
             Self::NumberOfPasswordPrompts => "numberofpasswordprompts",
+            Self::ObscureKeystrokeTiming => "obscurekeystroketiming",
             Self::PasswordAuthentication => "passwordauthentication",
             Self::PermitLocalCommand => "permitlocalcommand",
             Self::PermitRemoteOpen => "permitremoteopen",
             Self::PKCS11Provider => "pkcs11provider",
             Self::PreferredAuthentications => "preferredauthentications",
+            Self::Protocol => "protocol",
             Self::ProxyCommand => "proxycommand",
             Self::ProxyUseFdpass => "proxyusefdpass",
             Self::PubkeyAcceptedKeyTypes => "pubkeyacceptedkeytypes",
+            Self::RefuseConnection => "refuseconnection",
             Self::RekeyLimit => "rekeylimit",
+            Self::RemoteCommand => "remotecommand",
             Self::RequestTTY => "requesttty",
+            Self::RequiredRSASize => "requiredrsasize",
             Self::RevokedHostKeys => "revokedhostkeys",
-            Self::SecruityKeyProvider => "secruitykeyprovider",
+            Self::RhostsAuthentication => "rhostsauthentication",
+            Self::RhostsRSAAuthentication => "rhostsrsaauthentication",
+            Self::RSAAuthentication => "rsaauthentication",
+            Self::SecurityKeyProvider => "securitykeyprovider",
             Self::SendEnv => "sendenv",
             Self::ServerAliveCountMax => "serveralivecountmax",
             Self::SessionType => "sessiontype",
             Self::SetEnv => "setenv",
             Self::StdinNull => "stdinnull",
             Self::StreamLocalBindMask => "streamlocalbindmask",
+            Self::StreamLocalBindUnlink => "streamlocalbindunlink",
             Self::StrictHostKeyChecking => "stricthostkeychecking",
             Self::SyslogFacility => "syslogfacility",
+            Self::Tag => "tag",
+            Self::Tunnel => "tunnel",
+            Self::TunnelDevice => "tunneldevice",
             Self::UpdateHostKeys => "updatehostkeys",
+            Self::UsePrivilegedPort => "useprivilegedport",
             Self::UserKnownHostsFile => "userknownhostsfile",
+            Self::UserKnownHostsFile2 => "userknownhostsfile2",
+            Self::UseRoaming => "useroaming",
+            Self::UseRsh => "usersh",
             Self::VerifyHostKeyDNS => "verifyhostkeydns",
+            Self::VersionAddendum => "versionaddendum",
             Self::VisualHostKey => "visualhostkey",
+            Self::WarnWeakCrypto => "warnweakcrypto",
             Self::XAuthLocation => "xauthlocation",
         };
         write!(f, "{}", s)
@@ -412,10 +500,6 @@ mod tests {
         assert_eq!(
             Field::from_str("CanonicalDomains").ok().unwrap(),
             Field::CanonicalDomains
-        );
-        assert_eq!(
-            Field::from_str("CanonicalizeFallbackLock").ok().unwrap(),
-            Field::CanonicalizeFallbackLock
         );
         assert_eq!(
             Field::from_str("CanonicalizeHostname").ok().unwrap(),
@@ -622,10 +706,6 @@ mod tests {
             Field::from_str("RevokedHostKeys").ok().unwrap(),
             Field::RevokedHostKeys
         );
-        assert_eq!(
-            Field::from_str("SecruityKeyProvider").ok().unwrap(),
-            Field::SecruityKeyProvider
-        );
         assert_eq!(Field::from_str("SendEnv").ok().unwrap(), Field::SendEnv);
         assert_eq!(
             Field::from_str("ServerAliveCountMax").ok().unwrap(),
@@ -725,11 +805,12 @@ mod tests {
 
         // Test Display implementation for unsupported fields
         assert_eq!(Field::AddressFamily.to_string(), "addressfamily");
+        assert_eq!(Field::AFSTokenPassing.to_string(), "afstokenpassing");
         assert_eq!(Field::BatchMode.to_string(), "batchmode");
         assert_eq!(Field::CanonicalDomains.to_string(), "canonicaldomains");
         assert_eq!(
-            Field::CanonicalizeFallbackLock.to_string(),
-            "canonicalizefallbacklock"
+            Field::CanonicalizeFallbackLocal.to_string(),
+            "canonicalizefallbacklocal"
         );
         assert_eq!(
             Field::CanonicalizeHostname.to_string(),
@@ -743,21 +824,29 @@ mod tests {
             Field::CanonicalizePermittedCNAMEs.to_string(),
             "canonicalizepermittedcnames"
         );
+        assert_eq!(Field::ChannelTimeout.to_string(), "channeltimeout");
         assert_eq!(Field::CheckHostIP.to_string(), "checkhostip");
+        assert_eq!(Field::Cipher.to_string(), "cipher");
         assert_eq!(
             Field::ClearAllForwardings.to_string(),
             "clearallforwardings"
         );
+        assert_eq!(Field::CompressionLevel.to_string(), "compressionlevel");
         assert_eq!(Field::ControlMaster.to_string(), "controlmaster");
         assert_eq!(Field::ControlPath.to_string(), "controlpath");
         assert_eq!(Field::ControlPersist.to_string(), "controlpersist");
         assert_eq!(Field::DynamicForward.to_string(), "dynamicforward");
+        assert_eq!(
+            Field::EnableEscapeCommandline.to_string(),
+            "enableescapecommandline"
+        );
         assert_eq!(Field::EnableSSHKeysign.to_string(), "enablesshkeysign");
         assert_eq!(Field::EscapeChar.to_string(), "escapechar");
         assert_eq!(
             Field::ExitOnForwardFailure.to_string(),
             "exitonforwardfailure"
         );
+        assert_eq!(Field::FallBackToRsh.to_string(), "fallbacktorsh");
         assert_eq!(Field::FingerprintHash.to_string(), "fingerprinthash");
         assert_eq!(
             Field::ForkAfterAuthentication.to_string(),
@@ -770,6 +859,10 @@ mod tests {
         assert_eq!(
             Field::GlobalKnownHostsFile.to_string(),
             "globalknownhostsfile"
+        );
+        assert_eq!(
+            Field::GlobalKnownHostsFile2.to_string(),
+            "globalknownhostsfile2"
         );
         assert_eq!(
             Field::GSSAPIAuthentication.to_string(),
@@ -802,6 +895,11 @@ mod tests {
             Field::KbdInteractiveDevices.to_string(),
             "kbdinteractivedevices"
         );
+        assert_eq!(
+            Field::KerberosAuthentication.to_string(),
+            "kerberosauthentication"
+        );
+        assert_eq!(Field::KerberosTGTPassing.to_string(), "kerberostgtpassing");
         assert_eq!(Field::KnownHostsCommand.to_string(), "knownhostscommand");
         assert_eq!(Field::LocalCommand.to_string(), "localcommand");
         assert_eq!(Field::LocalForward.to_string(), "localforward");
@@ -816,6 +914,10 @@ mod tests {
             "numberofpasswordprompts"
         );
         assert_eq!(
+            Field::ObscureKeystrokeTiming.to_string(),
+            "obscurekeystroketiming"
+        );
+        assert_eq!(
             Field::PasswordAuthentication.to_string(),
             "passwordauthentication"
         );
@@ -826,18 +928,31 @@ mod tests {
             Field::PreferredAuthentications.to_string(),
             "preferredauthentications"
         );
+        assert_eq!(Field::Protocol.to_string(), "protocol");
         assert_eq!(Field::ProxyCommand.to_string(), "proxycommand");
         assert_eq!(Field::ProxyUseFdpass.to_string(), "proxyusefdpass");
         assert_eq!(
             Field::PubkeyAcceptedKeyTypes.to_string(),
             "pubkeyacceptedkeytypes"
         );
+        assert_eq!(Field::RefuseConnection.to_string(), "refuseconnection");
         assert_eq!(Field::RekeyLimit.to_string(), "rekeylimit");
+        assert_eq!(Field::RemoteCommand.to_string(), "remotecommand");
         assert_eq!(Field::RequestTTY.to_string(), "requesttty");
+        assert_eq!(Field::RequiredRSASize.to_string(), "requiredrsasize");
         assert_eq!(Field::RevokedHostKeys.to_string(), "revokedhostkeys");
         assert_eq!(
-            Field::SecruityKeyProvider.to_string(),
-            "secruitykeyprovider"
+            Field::RhostsAuthentication.to_string(),
+            "rhostsauthentication"
+        );
+        assert_eq!(
+            Field::RhostsRSAAuthentication.to_string(),
+            "rhostsrsaauthentication"
+        );
+        assert_eq!(Field::RSAAuthentication.to_string(), "rsaauthentication");
+        assert_eq!(
+            Field::SecurityKeyProvider.to_string(),
+            "securitykeyprovider"
         );
         assert_eq!(Field::SendEnv.to_string(), "sendenv");
         assert_eq!(
@@ -852,14 +967,93 @@ mod tests {
             "streamlocalbindmask"
         );
         assert_eq!(
+            Field::StreamLocalBindUnlink.to_string(),
+            "streamlocalbindunlink"
+        );
+        assert_eq!(
             Field::StrictHostKeyChecking.to_string(),
             "stricthostkeychecking"
         );
         assert_eq!(Field::SyslogFacility.to_string(), "syslogfacility");
+        assert_eq!(Field::Tag.to_string(), "tag");
+        assert_eq!(Field::Tunnel.to_string(), "tunnel");
+        assert_eq!(Field::TunnelDevice.to_string(), "tunneldevice");
         assert_eq!(Field::UpdateHostKeys.to_string(), "updatehostkeys");
+        assert_eq!(Field::UsePrivilegedPort.to_string(), "useprivilegedport");
         assert_eq!(Field::UserKnownHostsFile.to_string(), "userknownhostsfile");
+        assert_eq!(
+            Field::UserKnownHostsFile2.to_string(),
+            "userknownhostsfile2"
+        );
+        assert_eq!(Field::UseRoaming.to_string(), "useroaming");
+        assert_eq!(Field::UseRsh.to_string(), "usersh");
         assert_eq!(Field::VerifyHostKeyDNS.to_string(), "verifyhostkeydns");
+        assert_eq!(Field::VersionAddendum.to_string(), "versionaddendum");
         assert_eq!(Field::VisualHostKey.to_string(), "visualhostkey");
+        assert_eq!(Field::WarnWeakCrypto.to_string(), "warnweakcrypto");
         assert_eq!(Field::XAuthLocation.to_string(), "xauthlocation");
+    }
+
+    #[test]
+    fn should_parse_openssh_10_6_keywords() {
+        let cases = [
+            // A. new options
+            ("ChannelTimeout", Field::ChannelTimeout),
+            ("EnableEscapeCommandline", Field::EnableEscapeCommandline),
+            ("ObscureKeystrokeTiming", Field::ObscureKeystrokeTiming),
+            ("RefuseConnection", Field::RefuseConnection),
+            ("RemoteCommand", Field::RemoteCommand),
+            ("RequiredRSASize", Field::RequiredRSASize),
+            ("StreamLocalBindUnlink", Field::StreamLocalBindUnlink),
+            ("Tag", Field::Tag),
+            ("Tunnel", Field::Tunnel),
+            ("TunnelDevice", Field::TunnelDevice),
+            ("VersionAddendum", Field::VersionAddendum),
+            ("WarnWeakCrypto", Field::WarnWeakCrypto),
+            ("WARNWEAKCRYPTO", Field::WarnWeakCrypto),
+            // B. legacy keywords
+            ("AFSTokenPassing", Field::AFSTokenPassing),
+            ("Cipher", Field::Cipher),
+            ("CompressionLevel", Field::CompressionLevel),
+            ("FallBackToRsh", Field::FallBackToRsh),
+            ("GlobalKnownHostsFile2", Field::GlobalKnownHostsFile2),
+            ("KerberosAuthentication", Field::KerberosAuthentication),
+            ("KerberosTGTPassing", Field::KerberosTGTPassing),
+            ("Protocol", Field::Protocol),
+            ("RhostsAuthentication", Field::RhostsAuthentication),
+            ("RhostsRSAAuthentication", Field::RhostsRSAAuthentication),
+            ("RSAAuthentication", Field::RSAAuthentication),
+            ("UsePrivilegedPort", Field::UsePrivilegedPort),
+            ("UseRoaming", Field::UseRoaming),
+            ("UseRsh", Field::UseRsh),
+            ("UserKnownHostsFile2", Field::UserKnownHostsFile2),
+            // C. aliases
+            ("KeepAlive", Field::TcpKeepAlive),
+            ("IdentityFile2", Field::IdentityFile),
+            ("DSAAuthentication", Field::PubkeyAuthentication),
+            (
+                "ChallengeResponseAuthentication",
+                Field::KbdInteractiveAuthentication,
+            ),
+            ("SKeyAuthentication", Field::KbdInteractiveAuthentication),
+            ("TISAuthentication", Field::KbdInteractiveAuthentication),
+            ("SmartcardDevice", Field::PKCS11Provider),
+            // D. corrected spellings
+            (
+                "CanonicalizeFallbackLocal",
+                Field::CanonicalizeFallbackLocal,
+            ),
+            ("SecurityKeyProvider", Field::SecurityKeyProvider),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(Field::from_str(input), Ok(expected), "keyword {input}");
+        }
+    }
+
+    #[test]
+    fn should_still_reject_match_and_misspellings() {
+        for input in ["Match", "CanonicalizeFallbackLock", "SecruityKeyProvider"] {
+            assert!(Field::from_str(input).is_err(), "keyword {input}");
+        }
     }
 }

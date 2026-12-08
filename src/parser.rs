@@ -506,21 +506,27 @@ impl SshConfigParser {
             }
             // -- unimplemented fields
             Field::AddressFamily
+            | Field::AFSTokenPassing
             | Field::BatchMode
             | Field::CanonicalDomains
-            | Field::CanonicalizeFallbackLock
+            | Field::CanonicalizeFallbackLocal
             | Field::CanonicalizeHostname
             | Field::CanonicalizeMaxDots
             | Field::CanonicalizePermittedCNAMEs
+            | Field::ChannelTimeout
             | Field::CheckHostIP
+            | Field::Cipher
             | Field::ClearAllForwardings
+            | Field::CompressionLevel
             | Field::ControlMaster
             | Field::ControlPath
             | Field::ControlPersist
             | Field::DynamicForward
+            | Field::EnableEscapeCommandline
             | Field::EnableSSHKeysign
             | Field::EscapeChar
             | Field::ExitOnForwardFailure
+            | Field::FallBackToRsh
             | Field::FingerprintHash
             | Field::ForkAfterAuthentication
             | Field::ForwardX11
@@ -528,6 +534,7 @@ impl SshConfigParser {
             | Field::ForwardX11Trusted
             | Field::GatewayPorts
             | Field::GlobalKnownHostsFile
+            | Field::GlobalKnownHostsFile2
             | Field::GSSAPIAuthentication
             | Field::GSSAPIDelegateCredentials
             | Field::HashKnownHosts
@@ -540,6 +547,8 @@ impl SshConfigParser {
             | Field::IPQoS
             | Field::KbdInteractiveAuthentication
             | Field::KbdInteractiveDevices
+            | Field::KerberosAuthentication
+            | Field::KerberosTGTPassing
             | Field::KnownHostsCommand
             | Field::LocalCommand
             | Field::LocalForward
@@ -547,30 +556,48 @@ impl SshConfigParser {
             | Field::LogVerbose
             | Field::NoHostAuthenticationForLocalhost
             | Field::NumberOfPasswordPrompts
+            | Field::ObscureKeystrokeTiming
             | Field::PasswordAuthentication
             | Field::PermitLocalCommand
             | Field::PermitRemoteOpen
             | Field::PKCS11Provider
             | Field::PreferredAuthentications
+            | Field::Protocol
             | Field::ProxyCommand
             | Field::ProxyUseFdpass
             | Field::PubkeyAcceptedKeyTypes
+            | Field::RefuseConnection
             | Field::RekeyLimit
+            | Field::RemoteCommand
             | Field::RequestTTY
+            | Field::RequiredRSASize
             | Field::RevokedHostKeys
-            | Field::SecruityKeyProvider
+            | Field::RhostsAuthentication
+            | Field::RhostsRSAAuthentication
+            | Field::RSAAuthentication
+            | Field::SecurityKeyProvider
             | Field::SendEnv
             | Field::ServerAliveCountMax
             | Field::SessionType
             | Field::SetEnv
             | Field::StdinNull
             | Field::StreamLocalBindMask
+            | Field::StreamLocalBindUnlink
             | Field::StrictHostKeyChecking
             | Field::SyslogFacility
+            | Field::Tag
+            | Field::Tunnel
+            | Field::TunnelDevice
             | Field::UpdateHostKeys
+            | Field::UsePrivilegedPort
             | Field::UserKnownHostsFile
+            | Field::UserKnownHostsFile2
+            | Field::UseRoaming
+            | Field::UseRsh
             | Field::VerifyHostKeyDNS
+            | Field::VersionAddendum
             | Field::VisualHostKey
+            | Field::WarnWeakCrypto
             | Field::XAuthLocation => {
                 return Err(SshParserError::UnsupportedField(field.to_string(), args));
             }
@@ -2615,6 +2642,51 @@ Host test
                 .unsupported_fields
                 .contains_key("passwordauthentication")
         );
+    }
+
+    #[test]
+    fn should_parse_warn_weak_crypto_as_unsupported() {
+        crate::test_log();
+        // Regression for #69.
+        let input = "Host test\n    WarnWeakCrypto yes\n";
+
+        let strict = SshConfig::default()
+            .default_algorithms(DefaultAlgorithms::empty())
+            .parse(&mut BufReader::new(input.as_bytes()), ParseRule::STRICT);
+        assert!(strict.is_ok(), "strict parsing failed: {strict:?}");
+
+        let config = SshConfig::default()
+            .default_algorithms(DefaultAlgorithms::empty())
+            .parse(
+                &mut BufReader::new(input.as_bytes()),
+                ParseRule::ALLOW_UNSUPPORTED_FIELDS,
+            )
+            .unwrap();
+        assert_eq!(
+            config
+                .query("test")
+                .unsupported_fields
+                .get("warnweakcrypto"),
+            Some(&vec![String::from("yes")])
+        );
+    }
+
+    #[test]
+    fn should_apply_aliases_to_canonical_fields() {
+        crate::test_log();
+        let input = "Host test\n    KeepAlive no\n    IdentityFile2 /tmp/alias_key\n    DSAAuthentication no\n";
+        let config = SshConfig::default()
+            .default_algorithms(DefaultAlgorithms::empty())
+            .parse(&mut BufReader::new(input.as_bytes()), ParseRule::STRICT)
+            .unwrap();
+
+        let params = config.query("test");
+        assert_eq!(params.tcp_keep_alive, Some(false));
+        assert_eq!(
+            params.identity_file,
+            Some(vec![PathBuf::from("/tmp/alias_key")])
+        );
+        assert_eq!(params.pubkey_authentication, Some(false));
     }
 
     #[test]
