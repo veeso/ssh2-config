@@ -16,7 +16,7 @@ use crate::{Algorithms, DefaultAlgorithms};
 ///
 /// Typed fields represent supported host settings from OpenSSH's `readconf.c` at tag `V_10_6_P2`.
 /// Deprecated, ignored, and unsupported keywords retain their arguments in [`Self::unsupported_fields`].
-/// `Host` and `Include` control parsing. Strict parsing rejects `Match`.
+/// `Host`, `Match`, and `Include` control parsing.
 /// Configuration is described in this document: <http://man.openbsd.org/OpenBSD-current/man5/ssh_config.5>
 ///
 /// # Examples
@@ -58,7 +58,7 @@ pub struct HostParams {
     pub canonicalize_permitted_cnames: Option<Vec<String>>,
     /// `CertificateFile`, see [ssh_config(5)](https://man.openbsd.org/ssh_config#CertificateFile).
     ///
-    /// Collected from every matching `Host` block.
+    /// Collected from every matching `Host` or `Match` block.
     pub certificate_file: Option<Vec<PathBuf>>,
     /// `ChannelTimeout`, see [ssh_config(5)](https://man.openbsd.org/ssh_config#ChannelTimeout).
     pub channel_timeout: Option<Vec<String>>,
@@ -82,7 +82,7 @@ pub struct HostParams {
     pub control_persist: Option<crate::ControlPersist>,
     /// `DynamicForward`, see [ssh_config(5)](https://man.openbsd.org/ssh_config#DynamicForward).
     ///
-    /// Collected from every matching `Host` block.
+    /// Collected from every matching `Host` or `Match` block.
     pub dynamic_forward: Vec<crate::ForwardListen>,
     /// `EnableEscapeCommandline`, see [ssh_config(5)](https://man.openbsd.org/ssh_config#EnableEscapeCommandline).
     pub enable_escape_commandline: Option<bool>,
@@ -130,7 +130,7 @@ pub struct HostParams {
     pub identity_agent: Option<String>,
     /// `IdentityFile`, see [ssh_config(5)](https://man.openbsd.org/ssh_config#IdentityFile).
     ///
-    /// Collected from every matching `Host` block.
+    /// Collected from every matching `Host` or `Match` block.
     pub identity_file: Option<Vec<PathBuf>>,
     /// `IgnoreUnknown`, see [ssh_config(5)](https://man.openbsd.org/ssh_config#IgnoreUnknown).
     pub ignore_unknown: Option<Vec<String>>,
@@ -148,7 +148,7 @@ pub struct HostParams {
     pub local_command: Option<String>,
     /// `LocalForward`, see [ssh_config(5)](https://man.openbsd.org/ssh_config#LocalForward).
     ///
-    /// Collected from every matching `Host` block.
+    /// Collected from every matching `Host` or `Match` block.
     pub local_forward: Vec<crate::LocalForward>,
     /// `LogLevel`, see [ssh_config(5)](https://man.openbsd.org/ssh_config#LogLevel).
     pub log_level: Option<crate::LogLevel>,
@@ -192,7 +192,7 @@ pub struct HostParams {
     pub remote_command: Option<String>,
     /// `RemoteForward`, see [ssh_config(5)](https://man.openbsd.org/ssh_config#RemoteForward).
     ///
-    /// Collected from every matching `Host` block.
+    /// Collected from every matching `Host` or `Match` block.
     pub remote_forward: Vec<crate::RemoteForward>,
     /// `RequestTTY`, see [ssh_config(5)](https://man.openbsd.org/ssh_config#RequestTTY).
     pub request_tty: Option<RequestTty>,
@@ -204,7 +204,7 @@ pub struct HostParams {
     pub security_key_provider: Option<String>,
     /// `SendEnv`, see [ssh_config(5)](https://man.openbsd.org/ssh_config#SendEnv).
     ///
-    /// Collected from every matching `Host` block.
+    /// Collected from every matching `Host` or `Match` block.
     pub send_env: Vec<String>,
     /// `ServerAliveCountMax`, see [ssh_config(5)](https://man.openbsd.org/ssh_config#ServerAliveCountMax).
     pub server_alive_count_max: Option<usize>,
@@ -1020,7 +1020,7 @@ impl HostParams {
             Field::XAuthLocation => {
                 self.x_auth_location.get_or_insert(SshConfigParser::parse_string(args)?);
             }
-            Field::Host | Field::Include => { /* handled in `SshConfigParser::parse` */ }
+            Field::Host | Field::Include | Field::Match => { /* handled in `SshConfigParser::parse` */ }
             Field::Ignored(keyword) | Field::Deprecated(keyword) | Field::Unsupported(keyword) => {
                 self.unsupported_fields.insert(keyword.to_string(), args);
             }

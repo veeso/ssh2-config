@@ -8,37 +8,52 @@ pub struct SshConfigSerializer<'a>(&'a SshConfig);
 
 impl SshConfigSerializer<'_> {
     pub fn serialize(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.0.hosts.is_empty() {
-            return Ok(());
+        // An included setting can affect a Match condition elsewhere in the configuration.
+        let preserve_includes =
+            !self.0.includes.is_empty() && self.0.hosts.iter().any(|host| host.criteria.is_some());
+        let mut index = 0;
+        while let Some(host) = self.0.hosts.get(index) {
+            let nested = index != 0
+                || host.criteria.is_some()
+                || host.pattern != [HostClause::new(String::from("*"), false)];
+            if nested {
+                Self::serialize_header(f, host)?;
+            }
+            Self::serialize_host_params(f, &host.params, nested)?;
+            while preserve_includes
+                && let Some((directive, continuation)) = self.0.includes.get(&index)
+            {
+                let padding = if nested { "    " } else { "" };
+                writeln!(f, "{padding}{directive}")?;
+                index = *continuation;
+                Self::serialize_host_params(f, &self.0.hosts[index].params, nested)?;
+            }
+            if nested {
+                writeln!(f)?;
+            }
+            index += 1;
         }
-
-        // serialize first host
-        let root = self.0.hosts.first().unwrap();
-        // check if first host is the default host
-        if root.pattern == vec![HostClause::new(String::from("*"), false)] {
-            Self::serialize_host_params(f, &root.params, false)?;
-        } else {
-            Self::serialize_host(f, root)?;
-        }
-
-        // serialize other hosts
-        for host in self.0.hosts.iter().skip(1) {
-            Self::serialize_host(f, host)?;
-        }
-
         Ok(())
     }
 
-    fn serialize_host(f: &mut fmt::Formatter<'_>, host: &Host) -> fmt::Result {
-        let patterns = &host
-            .pattern
-            .iter()
-            .map(|p| p.to_string())
-            .collect::<Vec<_>>()
-            .join(" ");
-        writeln!(f, "Host {patterns}",)?;
-        Self::serialize_host_params(f, &host.params, true)?;
-        writeln!(f,)?;
+    fn serialize_header(f: &mut fmt::Formatter<'_>, host: &Host) -> fmt::Result {
+        if let Some(criteria) = host.criteria.as_ref() {
+            f.write_str("Match ")?;
+            let mut separator = "";
+            for clause in criteria {
+                write!(f, "{separator}{clause}")?;
+                separator = " ";
+            }
+            writeln!(f)?;
+        } else {
+            let patterns = &host
+                .pattern
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join(" ");
+            writeln!(f, "Host {patterns}",)?;
+        }
 
         Ok(())
     }
@@ -68,8 +83,8 @@ mod tests {
     use super::*;
     use crate::{
         AddKeysToAgent, DefaultAlgorithms, ForwardAgent, ForwardDestination, ForwardListen,
-        HostClause, LocalForward, PubkeyAuthentication, RemoteForward, StrictHostKeyChecking,
-        TcpKeepAlive,
+        HostClause, LocalForward, MatchClause, MatchCriterion, ParseRule, PubkeyAuthentication,
+        RemoteForward, StrictHostKeyChecking, TcpKeepAlive,
     };
 
     #[test]
@@ -355,5 +370,53 @@ Host algo-host
         let output = SshConfig::from_hosts(vec![host]).to_string();
         // Should only contain Host directive and newline
         assert!(output.starts_with("Host empty-host"));
+    }
+
+    #[test]
+    fn serialize_match_blocks() {
+        let mut params = HostParams::new(&DefaultAlgorithms::empty());
+        params.port = Some(2222);
+        let host = Host::new_match(
+            vec![
+                MatchClause::new(MatchCriterion::Host("a,b".to_string()), false),
+                MatchClause::new(MatchCriterion::User("c".to_string()), true),
+                MatchClause::new(MatchCriterion::Exec("test -f /tmp/x".to_string()), false),
+                MatchClause::new(MatchCriterion::Tagged(String::new()), false),
+            ],
+            params,
+        );
+
+        let output = SshConfig::from_hosts(vec![host]).to_string();
+        assert_eq!(
+            output,
+            "Match host a,b !user c exec \"test -f /tmp/x\" tagged \"\"\n    Port 2222\n\n"
+        );
+    }
+
+    #[test]
+    fn roundtrip_match_blocks() {
+        let input = concat!(
+            "Host web\n    User www\n",
+            "Match host=web*,!web-old canonical !final\n    Port 2222\n",
+            "Match all\n    Compression yes\n",
+            "Match exec \"test -f /tmp/x\" localnetwork 10.0.0.0/8 tagged \"\" !command sftp\n",
+            "    ConnectTimeout 5\n",
+            "MATCH Canonical all\n    User canonical\n",
+            r#"Match host 'web' user web#site exec command\ with\ spaces # ignored"#,
+            "\n    Port 2200\n",
+        );
+        let parse = |input: &str| {
+            SshConfig::default()
+                .default_algorithms(DefaultAlgorithms::empty())
+                .parse(&mut input.as_bytes(), ParseRule::STRICT)
+                .expect("Failed to parse configuration")
+        };
+
+        let config = parse(input);
+        let output = config.to_string();
+        assert!(output.contains("Match host web*,!web-old canonical !final\n"));
+        assert!(output.contains("Match canonical all\n"));
+        assert!(output.contains(r##"Match host web user "web#site" exec "command with spaces""##));
+        assert_eq!(parse(&output), config);
     }
 }

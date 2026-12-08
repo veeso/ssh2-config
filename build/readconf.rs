@@ -2,11 +2,6 @@ use std::collections::{HashMap, HashSet};
 
 use crate::keyword_entry::parse_entry;
 
-/// Keywords of the `keywords[]` table that the library does not generate.
-///
-/// `Match` is tracked separately.
-const EXCLUDED_KEYWORDS: &[&str] = &["match"];
-
 /// Keywords from Apple's OpenSSH that upstream does not have, as `(keyword, opcode, kind, casing)`.
 fn apple_keywords() -> Vec<(&'static str, &'static str, ValueKind, &'static str)> {
     vec![(
@@ -197,6 +192,7 @@ fn bespoke_kinds() -> Vec<(&'static str, ValueKind)> {
         ("oLogLevel", custom("LogLevel", "parse_log_level", "DEBUG2")),
         ("oLogVerbose", List),
         ("oMacs", Algorithms),
+        ("oMatch", Structural),
         (
             "oObscureKeystrokeTiming",
             custom(
@@ -344,7 +340,7 @@ pub fn parse_keywords(
         let (name, opcode) = parse_entry(line)
             .ok_or_else(|| anyhow::anyhow!("unrecognized keywords[] initializer: {line}"))?;
         // a keyword can be listed twice behind `#if`: the first branch is the enabled one
-        if EXCLUDED_KEYWORDS.contains(&name) || !seen.insert(name.to_string()) {
+        if !seen.insert(name.to_string()) {
             continue;
         }
 

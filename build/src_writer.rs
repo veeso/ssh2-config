@@ -102,10 +102,7 @@ pub fn write_fields_source(keywords: &[Keyword], multistates: &[Multistate]) -> 
         file,
         "/// Generated from the `keywords[]` table of `readconf.c` at OpenSSH tag `{OPENSSH_TAG}`,"
     )?;
-    writeln!(
-        file,
-        "/// plus `UseKeychain` from Apple's OpenSSH. `Match` is not included."
-    )?;
+    writeln!(file, "/// plus `UseKeychain` from Apple's OpenSSH.")?;
     writeln!(file, "#[derive(Debug, Eq, PartialEq)]")?;
     writeln!(file, "pub enum Field {{")?;
     for keyword in &active {
@@ -220,7 +217,7 @@ pub fn write_fields_source(keywords: &[Keyword], multistates: &[Multistate]) -> 
 
     writeln!(
         file,
-        "/// Every keyword that `Field::from_str` accepts but `Host` and `Include`, with a value it parses."
+        "/// Every keyword that `Field::from_str` accepts but `Host`, `Include`, and `Match`, with a value it parses."
     )?;
     writeln!(file, "///")?;
     writeln!(
@@ -234,7 +231,7 @@ pub fn write_fields_source(keywords: &[Keyword], multistates: &[Multistate]) -> 
     )?;
     for keyword in by_name
         .iter()
-        .filter(|keyword| !matches!(keyword.name.as_str(), "host" | "include"))
+        .filter(|keyword| !matches!(keyword.name.as_str(), "host" | "include" | "match"))
     {
         let name = &keyword.name;
         let value = sample(&keyword.value, multistates);

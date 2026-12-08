@@ -15,6 +15,7 @@
 - [ssh2-config](#ssh2-config)
   - [About ssh2-config](#about-ssh2-config)
     - [Exposed attributes](#exposed-attributes)
+    - [Match blocks](#match-blocks)
     - [Missing features](#missing-features)
   - [Get started](#get-started)
     - [Options OpenSSH ignores](#options-openssh-ignores)
@@ -47,7 +48,7 @@ based on the configured patterns.
 `HostParams` has typed fields for supported host settings, including `host_name`, `forward_x11`,
 `strict_host_key_checking`, and `local_forward`. The generator derives the fields from the tracked OpenSSH release's
 `readconf.c`. Deprecated, ignored, and unsupported keywords retain their arguments in `unsupported_fields`.
-`Host` and `Include` control parsing. Strict parsing rejects `Match` and unknown keywords by default.
+`Host`, `Match`, and `Include` control parsing. Strict parsing rejects unknown keywords by default.
 
 Applications can use these settings when configuring an SSH connection.
 
@@ -90,9 +91,54 @@ Options with a fixed set of values are enums, such as `StrictHostKeyChecking` an
 collects from every matching `Host` block, such as `IdentityFile` and `CertificateFile`, are appended.
 `SendEnv` entries are processed in order. A pattern prefixed with `-` removes matching entries already collected.
 
+### Match blocks
+
+[`Match` blocks](https://man.openbsd.org/OpenBSD-current/man5/ssh_config.5#Match) are parsed, queried and
+serialized. A `Match` line starts a new block, like `Host`, and its settings apply only when all its criteria hold.
+When the parsed configuration contains a `Match` block, serialization keeps the `Include` directives from the main
+configuration file. To use the output on another machine, make the included files available at the referenced paths.
+
+The criteria `all`, `host`, `originalhost`, `user`, `localuser`, `canonical` and `final` are evaluated the way OpenSSH
+does. Pass the remote and local user with `SshConfig::query_with`; a `Match user` or `Match localuser` block never
+applies when the user it checks is unknown.
+
+```rust
+use ssh2_config::{HostQuery, ParseRule, SshConfig};
+
+let mut reader = "Match host *.example.com user deploy\n    Port 2222\n".as_bytes();
+let config = SshConfig::default()
+    .parse(&mut reader, ParseRule::STRICT)
+    .expect("Failed to parse configuration");
+
+let query = HostQuery::new("www.example.com").user("deploy");
+assert_eq!(config.query_with(&query).port, Some(2222));
+assert_eq!(config.query("www.example.com").port, None);
+```
+
+The criteria `exec`, `localnetwork`, `tagged`, `command`, `version` and `sessiontype` need the system or a later
+stage, so the caller decides them with a hook set by `SshConfig::match_hook`. The hook answers `Some(true)`,
+`Some(false)` or `None`. Without a hook, or when it answers `None`, the block never applies, negated or not. The
+library never runs the command of `Match exec`.
+
+```rust
+use ssh2_config::{MatchCriterion, ParseRule, SshConfig};
+
+let mut reader = "Match exec \"test -f /etc/office\"\n    Port 2222\n".as_bytes();
+let config = SshConfig::default()
+    .match_hook(|context| match context.criterion {
+        MatchCriterion::Exec(command) => Some(command == "test -f /etc/office"),
+        _ => None,
+    })
+    .parse(&mut reader, ParseRule::STRICT)
+    .expect("Failed to parse configuration");
+
+assert_eq!(config.query("any").port, Some(2222));
+```
+
+Hostname canonicalization is not performed: a final pass runs only when the configuration contains `Match final`.
+
 ### Missing features
 
-- [Match patterns](http://man.openbsd.org/OpenBSD-current/man5/ssh_config.5#Match) (Host patterns are supported!!!)
 - [Tokens](http://man.openbsd.org/OpenBSD-current/man5/ssh_config.5#TOKENS)
 
 ---

@@ -2,6 +2,7 @@
 //!
 //! Ssh config parser
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Error as IoError};
 use std::path::{Path, PathBuf};
@@ -12,9 +13,13 @@ use bitflags::bitflags;
 use glob::{Pattern, glob};
 use thiserror::Error;
 
-use super::{Host, HostClause, HostParams, HostScope, SshConfig};
+use super::{Host, HostClause, HostParams, RuleOrigin, SshConfig};
+use crate::match_clause::validate_local_network;
 use crate::params::AlgorithmsRule;
-use crate::{DefaultAlgorithms, ForwardDestination, ForwardListen, RemoteForward};
+use crate::{
+    DefaultAlgorithms, ForwardDestination, ForwardListen, MatchClause, MatchCriterion,
+    RemoteForward,
+};
 
 // modules
 mod field;
@@ -77,6 +82,24 @@ pub enum SshParserError {
     InvalidForward(Vec<String>),
     #[error("missing argument")]
     MissingArgument,
+    /// A `Match` criterion that needs an argument has none, or has an empty one.
+    ///
+    /// The string is the criterion as written, such as `host`, `!user` or `user=`.
+    #[error("missing argument for Match criterion: {criterion}", criterion = .0)]
+    MissingMatchArgument(String),
+    /// The `all` criterion must appear alone or as the second and last criterion on a `Match` line.
+    #[error("Match criterion 'all' must appear alone or as the second and last criterion")]
+    MatchAllNotAlone,
+    /// A `Match` line uses a criterion that OpenSSH does not support.
+    ///
+    /// The string is the criterion as written, such as `bogus` or `!Tag`.
+    #[error("unsupported Match criterion: {criterion}", criterion = .0)]
+    UnsupportedMatchCriterion(String),
+    /// A `Match localnetwork` argument is not a list of valid CIDR networks.
+    ///
+    /// The string is the list as written, after unquoting.
+    #[error("invalid Match localnetwork list: {list}", list = .0)]
+    InvalidLocalNetwork(String),
     #[error("pattern error: {0}")]
     PatternError(#[from] glob::PatternError),
     #[error("unknown field: {0}")]
@@ -119,15 +142,21 @@ impl SshConfigParser {
         //
         // See https://github.com/openssh/openssh-portable/blob/master/readconf.c#L1173-L1176
         let mut default_params = HostParams::new(&config.default_algorithms);
-        default_params.ignore_unknown = ignore_unknown;
+        default_params.ignore_unknown = ignore_unknown.or_else(|| {
+            config
+                .global_index
+                .and_then(|index| config.hosts[index].params.ignore_unknown.clone())
+        });
         let mut current_host_index = config.append_host(
             Host::new(
                 vec![HostClause::new(String::from("*"), false)],
                 default_params,
             ),
-            Vec::new(),
+            RuleOrigin::TopLevel,
         );
 
+        // Includes split the global section into multiple stored rules.
+        let mut global_index = current_host_index;
         let mut lines = reader.lines();
         // iter lines
         loop {
@@ -161,43 +190,59 @@ impl SshConfigParser {
             if field == Field::Host {
                 // Pass `ignore_unknown` from global overrides down into the tokenizer.
                 let mut params = HostParams::new(&config.default_algorithms);
-                params.ignore_unknown = config.hosts[0].params.ignore_unknown.clone();
+                params.ignore_unknown = config.hosts[global_index].params.ignore_unknown.clone();
                 let pattern = Self::parse_host(args)?;
                 trace!("Adding new host: {pattern:?}",);
 
                 // Add a new host
                 // Update current host index
-                current_host_index = config.append_host(Host::new(pattern, params), Vec::new());
+                current_host_index =
+                    config.append_host(Host::new(pattern, params), RuleOrigin::TopLevel);
+            } else if field == Field::Match {
+                let mut params = HostParams::new(&config.default_algorithms);
+                params.ignore_unknown = config.hosts[global_index].params.ignore_unknown.clone();
+                let criteria = Self::parse_match(args)?;
+                trace!("Adding new match block: {criteria:?}",);
+
+                current_host_index =
+                    config.append_host(Host::new_match(criteria, params), RuleOrigin::TopLevel);
             } else if field == Field::Include {
-                let (pattern, inherited_scope, ignore_unknown) = {
+                let (pattern, criteria, ignore_unknown) = {
                     let host = &config.hosts[current_host_index];
                     (
                         host.pattern.clone(),
-                        config
-                            .host_scopes
-                            .get(current_host_index)
-                            .cloned()
-                            .unwrap_or_default(),
+                        host.criteria.clone(),
                         host.params.ignore_unknown.clone(),
                     )
                 };
                 let new_hosts = Self::include_files(
                     args,
-                    &pattern,
-                    &inherited_scope,
+                    current_host_index,
+                    config.hosts.len(),
                     rules,
                     &config.default_algorithms,
                     ignore_unknown.clone(),
                     include,
                 )?;
-                for (host, scope) in new_hosts {
-                    config.append_host(host, scope);
+                for (host, origin) in new_hosts {
+                    config.append_host(host, origin);
                 }
 
                 let mut params = HostParams::new(&config.default_algorithms);
                 params.ignore_unknown = ignore_unknown;
+                let mut continuation = Host::new(pattern, params);
+                continuation.criteria = criteria;
+                let parent = current_host_index;
                 current_host_index =
-                    config.append_host(Host::new(pattern, params), inherited_scope);
+                    config.append_host(continuation, RuleOrigin::Continues(parent));
+                if parent == global_index {
+                    global_index = current_host_index;
+                }
+                if include.stack.is_empty() {
+                    config
+                        .includes
+                        .insert(parent, (line.trim().to_owned(), current_host_index));
+                }
             } else {
                 // Update field
                 Self::update_host(
@@ -209,6 +254,7 @@ impl SshConfigParser {
             }
         }
 
+        config.global_index = Some(global_index);
         Ok(())
     }
 
@@ -391,19 +437,22 @@ impl SshConfigParser {
         }
     }
 
-    /// Include every file matched by each path argument, in order, and return its ordered host rules with inherited scopes.
+    /// Include every file matched by each path argument, in order, and return its ordered host rules with their origins.
+    ///
+    /// `parent` is the index of the rule holding the `Include` and `first_index` the index the first returned rule will get,
+    /// so the origins of the returned rules point at final indices.
     ///
     /// `include.stack` holds the canonical paths of the files currently being included,
     /// so an include that reaches one of them fails with [`SshParserError::IncludeCycle`].
     fn include_files(
         args: Vec<String>,
-        pattern: &[HostClause],
-        inherited_scope: &[Vec<HostClause>],
+        parent: usize,
+        first_index: usize,
         rules: ParseRule,
         default_algos: &DefaultAlgorithms,
         ignore_unknown: Option<Vec<String>>,
         include: &mut IncludeContext,
-    ) -> SshParserResult<Vec<(Host, HostScope)>> {
+    ) -> SshParserResult<Vec<(Host, RuleOrigin)>> {
         if args.is_empty() {
             return Err(SshParserError::MissingArgument);
         }
@@ -438,22 +487,45 @@ impl SshConfigParser {
 
                 let SshConfig {
                     hosts: sub_hosts,
-                    host_scopes: sub_scopes,
+                    rule_origins: sub_origins,
                     ..
                 } = sub_config;
-                for (index, sub_host) in sub_hosts.into_iter().enumerate() {
+                let offset = first_index + new_hosts.len();
+                for (sub_host, sub_origin) in sub_hosts.into_iter().zip(sub_origins) {
                     trace!("adding sub-host: {sub_host:?}",);
-                    let mut scope = inherited_scope.to_vec();
-                    scope.push(pattern.to_vec());
-                    if let Some(sub_scope) = sub_scopes.get(index) {
-                        scope.extend(sub_scope.iter().cloned());
-                    }
-                    new_hosts.push((sub_host, scope));
+                    let origin = match sub_origin {
+                        RuleOrigin::TopLevel => RuleOrigin::IncludedBy(parent),
+                        RuleOrigin::IncludedBy(index) => RuleOrigin::IncludedBy(index + offset),
+                        RuleOrigin::Continues(index) => RuleOrigin::Continues(index + offset),
+                    };
+                    new_hosts.push((sub_host, origin));
                 }
             }
         }
 
         Ok(new_hosts)
+    }
+
+    /// Read one keyword token using OpenSSH's `strdelim` separators and double quotes.
+    fn keyword_token(line: &str) -> Option<(Cow<'_, str>, &str)> {
+        const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+        let Some(index) = line.find(|c| SPACE.contains(&c) || matches!(c, '=' | '"')) else {
+            return Some((Cow::Borrowed(line), ""));
+        };
+        let (prefix, rest) = line.split_at(index);
+        if let Some(quoted) = rest.strip_prefix('"') {
+            let (suffix, args) = quoted.split_once('"')?;
+            return Some((
+                Cow::Owned(format!("{prefix}{suffix}")),
+                args.trim_start_matches(SPACE),
+            ));
+        }
+        let rest = rest.trim_start_matches(SPACE);
+        let args = rest
+            .strip_prefix('=')
+            .unwrap_or(rest)
+            .trim_start_matches(SPACE);
+        Some((Cow::Borrowed(prefix), args))
     }
 
     /// Tokenize line if possible. Returns [`Field`] name and args as a [`Vec`] of [`String`].
@@ -469,28 +541,37 @@ impl SshConfigParser {
     ///
     /// So lines have syntax `field args...`, `field=args...`, `field "args"`, `field="args"`
     fn tokenize_line(line: &str) -> SshParserResult<(Field, Vec<String>)> {
-        // check what comes first, space or =?
-        let trimmed_line = line.trim();
-        // first token is the field, and it may be separated either by a space or by '='
-        let (field, other_tokens) = if trimmed_line.find('=').unwrap_or(usize::MAX)
-            < trimmed_line.find(char::is_whitespace).unwrap_or(usize::MAX)
+        let match_line = line.trim_end_matches([' ', '\t', '\r', '\n', '\x0c']);
+        let openssh_keyword = Self::keyword_token(match_line).and_then(|(keyword, args)| {
+            if keyword.is_empty() {
+                Self::keyword_token(args)
+            } else {
+                Some((keyword, args))
+            }
+        });
+        if let Some((keyword, args)) = &openssh_keyword
+            && keyword.eq_ignore_ascii_case("Match")
         {
-            trimmed_line
-                .split_once('=')
-                .ok_or(SshParserError::MissingArgument)?
+            return Ok((Field::Match, Self::split_match_args(args)?));
+        }
+
+        let trimmed_line = line.trim();
+        let (keyword, other_tokens) = trimmed_line
+            .split_once(|c: char| c == '=' || c.is_whitespace())
+            .ok_or(SshParserError::MissingArgument)?;
+        // Other fields retain their existing whitespace rules. Those rules may also split
+        // a longer OpenSSH keyword (for example one containing a form feed) at "Match".
+        let (field, other_tokens) = if keyword.eq_ignore_ascii_case("Match") {
+            let (name, args) = openssh_keyword.ok_or(SshParserError::InvalidQuotes)?;
+            (Err(name.into_owned()), args)
         } else {
-            trimmed_line
-                .split_once(char::is_whitespace)
-                .ok_or(SshParserError::MissingArgument)?
+            (Field::from_str(keyword), other_tokens)
         };
 
-        trace!("tokenized line '{line}' - field '{field}' with args '{other_tokens}'",);
-
-        // other tokens should trim = and whitespace
         let other_tokens = other_tokens.trim().trim_start_matches('=').trim();
-        trace!("other tokens trimmed: '{other_tokens}'",);
+        trace!("tokenized line '{line}' - field '{field:?}' with args '{other_tokens}'");
 
-        let field = match Field::from_str(field) {
+        let field = match field {
             Ok(field) if field.takes_command() => {
                 let command = if field == Field::VersionAddendum {
                     other_tokens
@@ -670,6 +751,137 @@ impl SshConfigParser {
             .collect())
     }
 
+    /// Parse the criteria of a `Match` line, like OpenSSH `match_cfg_line`.
+    ///
+    /// `all` stops the parsing. Every other criterion takes the next token as its argument,
+    /// or its own `criterion=argument` form for the criteria OpenSSH accepts it for.
+    fn parse_match(args: Vec<String>) -> SshParserResult<Vec<MatchClause>> {
+        const KEY_VALUE_CRITERIA: [&str; 9] = [
+            "host",
+            "originalhost",
+            "user",
+            "localuser",
+            "localnetwork",
+            "version",
+            "tagged",
+            "command",
+            "exec",
+        ];
+
+        let mut tokens = args.into_iter();
+        let mut clauses = Vec::new();
+        let mut criteria = 0;
+        while let Some(token) = tokens.next() {
+            if token.starts_with('#') {
+                break;
+            }
+            let (negated, name) = match token.strip_prefix('!') {
+                Some(name) => (true, name),
+                None => (false, token.as_str()),
+            };
+            if name.eq_ignore_ascii_case("all") {
+                let extra = match tokens.next() {
+                    None => false,
+                    Some(arg) if arg.starts_with('#') => false,
+                    Some(arg) => !arg.is_empty() || tokens.next().is_some(),
+                };
+                if criteria > 1 || extra {
+                    return Err(SshParserError::MatchAllNotAlone);
+                }
+                clauses.push(MatchClause::new(MatchCriterion::All, negated));
+                break;
+            }
+            criteria += 1;
+            if name.eq_ignore_ascii_case("canonical") {
+                clauses.push(MatchClause::new(MatchCriterion::Canonical, negated));
+                continue;
+            }
+            if name.eq_ignore_ascii_case("final") {
+                clauses.push(MatchClause::new(MatchCriterion::Final, negated));
+                continue;
+            }
+
+            let key_value = name.split_once('=').filter(|(key, _)| {
+                KEY_VALUE_CRITERIA
+                    .iter()
+                    .any(|criterion| key.eq_ignore_ascii_case(criterion))
+            });
+            let (name, argument) = match key_value {
+                Some((key, argument)) => (key, argument.to_string()),
+                None => {
+                    let argument = tokens
+                        .next()
+                        .ok_or_else(|| SshParserError::MissingMatchArgument(token.clone()))?;
+                    (name, argument)
+                }
+            };
+            let name = name.to_ascii_lowercase();
+            if argument.starts_with('#')
+                || (argument.is_empty() && name != "tagged" && name != "command")
+            {
+                return Err(SshParserError::MissingMatchArgument(token));
+            }
+            let criterion = match name.as_str() {
+                "host" => MatchCriterion::Host(argument),
+                "originalhost" => MatchCriterion::OriginalHost(argument),
+                "user" => MatchCriterion::User(argument),
+                "localuser" => MatchCriterion::LocalUser(argument),
+                "localnetwork" if validate_local_network(&argument) => {
+                    MatchCriterion::LocalNetwork(argument)
+                }
+                "localnetwork" => return Err(SshParserError::InvalidLocalNetwork(argument)),
+                "version" => MatchCriterion::Version(argument),
+                "tagged" => MatchCriterion::Tagged(argument),
+                "command" => MatchCriterion::Command(argument),
+                "sessiontype" => MatchCriterion::SessionType(argument),
+                "exec" => MatchCriterion::Exec(argument),
+                _ => return Err(SshParserError::UnsupportedMatchCriterion(token)),
+            };
+            clauses.push(MatchClause::new(criterion, negated));
+        }
+
+        if clauses.is_empty() {
+            return Err(SshParserError::MissingArgument);
+        }
+        Ok(clauses)
+    }
+
+    /// Split Match arguments using the quote, escape and comment rules of OpenSSH `argv_split`.
+    fn split_match_args(input: &str) -> SshParserResult<Vec<String>> {
+        let mut args = Vec::new();
+        let mut chars = input.chars().peekable();
+        while let Some(&first) = chars.peek() {
+            if matches!(first, ' ' | '\t') {
+                chars.next();
+                continue;
+            }
+            if first == '#' {
+                break;
+            }
+            let mut arg = String::new();
+            let mut quote = None;
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => {
+                        let escaped = chars.next_if(|next| {
+                            matches!(next, '\'' | '"' | '\\') || (quote.is_none() && *next == ' ')
+                        });
+                        arg.push(escaped.unwrap_or(c));
+                    }
+                    ' ' | '\t' if quote.is_none() => break,
+                    '\'' | '"' if quote.is_none() => quote = Some(c),
+                    _ if quote == Some(c) => quote = None,
+                    _ => arg.push(c),
+                }
+            }
+            if quote.is_some() {
+                return Err(SshParserError::InvalidQuotes);
+            }
+            args.push(arg);
+        }
+        Ok(args)
+    }
+
     /// Parse a list of paths
     pub(crate) fn parse_path_list(
         args: Vec<String>,
@@ -847,7 +1059,7 @@ mod tests {
     use tempfile::NamedTempFile;
 
     use super::*;
-    use crate::{DefaultAlgorithms, ForwardDestination, ForwardListen, RemoteForward};
+    use crate::{DefaultAlgorithms, ForwardDestination, ForwardListen, HostQuery, RemoteForward};
 
     #[test]
     fn should_parse_remote_forward_listeners() -> Result<(), SshParserError> {
@@ -3695,5 +3907,591 @@ Host fridge
             inc3: inc3_file,
             inc4: inc4_file,
         }
+    }
+
+    fn parse_match_line(line: &str) -> SshParserResult<Vec<MatchClause>> {
+        let (field, args) = SshConfigParser::tokenize_line(line)?;
+        assert_eq!(field, Field::Match);
+        SshConfigParser::parse_match(args)
+    }
+
+    fn clause(criterion: MatchCriterion, negated: bool) -> MatchClause {
+        MatchClause::new(criterion, negated)
+    }
+
+    #[test]
+    fn should_parse_every_match_criterion() -> Result<(), SshParserError> {
+        let cases = [
+            ("Match all", clause(MatchCriterion::All, false)),
+            ("Match=all", clause(MatchCriterion::All, false)),
+            ("Match = all", clause(MatchCriterion::All, false)),
+            (
+                "Match host demo\u{a0}",
+                clause(MatchCriterion::Host("demo\u{a0}".to_string()), false),
+            ),
+            ("Match canonical", clause(MatchCriterion::Canonical, false)),
+            ("Match final", clause(MatchCriterion::Final, false)),
+            (
+                "Match exec true",
+                clause(MatchCriterion::Exec("true".to_string()), false),
+            ),
+            (
+                "Match localnetwork 10.0/8,fe80::/10",
+                clause(
+                    MatchCriterion::LocalNetwork("10.0/8,fe80::/10".to_string()),
+                    false,
+                ),
+            ),
+            (
+                "Match host *.example.com,!secret.example.com",
+                clause(
+                    MatchCriterion::Host("*.example.com,!secret.example.com".to_string()),
+                    false,
+                ),
+            ),
+            (
+                "Match originalhost alias",
+                clause(MatchCriterion::OriginalHost("alias".to_string()), false),
+            ),
+            (
+                "Match tagged prod",
+                clause(MatchCriterion::Tagged("prod".to_string()), false),
+            ),
+            (
+                "Match command sftp",
+                clause(MatchCriterion::Command("sftp".to_string()), false),
+            ),
+            (
+                "Match user deploy",
+                clause(MatchCriterion::User("deploy".to_string()), false),
+            ),
+            (
+                "Match localuser alice",
+                clause(MatchCriterion::LocalUser("alice".to_string()), false),
+            ),
+            (
+                "Match version OpenSSH_10*",
+                clause(MatchCriterion::Version("OpenSSH_10*".to_string()), false),
+            ),
+            (
+                "Match sessiontype subsystem",
+                clause(MatchCriterion::SessionType("subsystem".to_string()), false),
+            ),
+        ];
+        for (line, expected) in cases {
+            assert_eq!(parse_match_line(line)?, vec![expected], "{line}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn should_parse_match_keywords_case_insensitively() -> Result<(), SshParserError> {
+        assert_eq!(
+            parse_match_line("MATCH ALL")?,
+            vec![clause(MatchCriterion::All, false)]
+        );
+        assert_eq!(
+            parse_match_line("match Canonical HOST Web* LocalUser Alice")?,
+            vec![
+                clause(MatchCriterion::Canonical, false),
+                clause(MatchCriterion::Host("Web*".to_string()), false),
+                clause(MatchCriterion::LocalUser("Alice".to_string()), false),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn should_parse_match_key_value_form() -> Result<(), SshParserError> {
+        assert_eq!(
+            parse_match_line(concat!(
+                "Match host=web*,db* originalhost=alias USER=deploy localuser=alice ",
+                "localnetwork=10.0.0.0/8 version=OpenSSH_10* tagged=prod command=sftp exec=true",
+            ))?,
+            vec![
+                clause(MatchCriterion::Host("web*,db*".to_string()), false),
+                clause(MatchCriterion::OriginalHost("alias".to_string()), false),
+                clause(MatchCriterion::User("deploy".to_string()), false),
+                clause(MatchCriterion::LocalUser("alice".to_string()), false),
+                clause(
+                    MatchCriterion::LocalNetwork("10.0.0.0/8".to_string()),
+                    false
+                ),
+                clause(MatchCriterion::Version("OpenSSH_10*".to_string()), false),
+                clause(MatchCriterion::Tagged("prod".to_string()), false),
+                clause(MatchCriterion::Command("sftp".to_string()), false),
+                clause(MatchCriterion::Exec("true".to_string()), false),
+            ]
+        );
+        assert_eq!(
+            parse_match_line("Match !host=web*")?,
+            vec![clause(MatchCriterion::Host("web*".to_string()), true)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn should_not_accept_key_value_form_for_sessiontype() {
+        assert!(matches!(
+            parse_match_line("Match sessiontype=shell"),
+            Err(SshParserError::MissingMatchArgument(criterion)) if criterion == "sessiontype=shell"
+        ));
+        assert!(matches!(
+            parse_match_line("Match sessiontype=shell user x"),
+            Err(SshParserError::UnsupportedMatchCriterion(criterion)) if criterion == "sessiontype=shell"
+        ));
+    }
+
+    #[test]
+    fn should_parse_negated_match_criteria() -> Result<(), SshParserError> {
+        assert_eq!(
+            parse_match_line("Match !host web* !canonical !final !exec false user !root")?,
+            vec![
+                clause(MatchCriterion::Host("web*".to_string()), true),
+                clause(MatchCriterion::Canonical, true),
+                clause(MatchCriterion::Final, true),
+                clause(MatchCriterion::Exec("false".to_string()), true),
+                clause(MatchCriterion::User("!root".to_string()), false),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn should_accept_all_alone_or_after_one_criterion() -> Result<(), SshParserError> {
+        assert_eq!(
+            parse_match_line("Match !all")?,
+            vec![clause(MatchCriterion::All, true)]
+        );
+        assert_eq!(
+            parse_match_line("Match canonical all")?,
+            vec![
+                clause(MatchCriterion::Canonical, false),
+                clause(MatchCriterion::All, false),
+            ]
+        );
+        assert_eq!(
+            parse_match_line("Match final all")?,
+            vec![
+                clause(MatchCriterion::Final, false),
+                clause(MatchCriterion::All, false),
+            ]
+        );
+        assert_eq!(
+            parse_match_line("Match host web all")?,
+            vec![
+                clause(MatchCriterion::Host("web".to_string()), false),
+                clause(MatchCriterion::All, false),
+            ]
+        );
+        assert_eq!(
+            parse_match_line(r#"Match all """#)?,
+            vec![clause(MatchCriterion::All, false)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn should_reject_all_combined_with_other_criteria() {
+        for line in [
+            "Match all host web",
+            r#"Match all "" host ignored"#,
+            "Match all final",
+            "Match all all",
+            "Match canonical final all",
+            "Match host a user b all",
+        ] {
+            assert!(
+                matches!(
+                    parse_match_line(line),
+                    Err(SshParserError::MatchAllNotAlone)
+                ),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_reject_match_criterion_without_argument() {
+        let cases = [
+            ("Match host", "host"),
+            ("Match !user", "!user"),
+            (r##"Match user "#site""##, "user"),
+            ("Match host=#site", "host=#site"),
+            (r#"Match host """#, "host"),
+            ("Match user=", "user="),
+            ("Match exec", "exec"),
+            ("Match bogus", "bogus"),
+            ("Match==all", "=all"),
+            ("Match = =all", "=all"),
+            ("Match host a b", "b"),
+        ];
+        for (line, expected) in cases {
+            assert!(
+                matches!(
+                    parse_match_line(line),
+                    Err(SshParserError::MissingMatchArgument(criterion)) if criterion == expected
+                ),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_accept_empty_tagged_and_command_arguments() -> Result<(), SshParserError> {
+        assert_eq!(
+            parse_match_line(r#"Match tagged "" command """#)?,
+            vec![
+                clause(MatchCriterion::Tagged(String::new()), false),
+                clause(MatchCriterion::Command(String::new()), false),
+            ]
+        );
+        assert_eq!(
+            parse_match_line("Match !tagged= command=")?,
+            vec![
+                clause(MatchCriterion::Tagged(String::new()), true),
+                clause(MatchCriterion::Command(String::new()), false),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn should_reject_unsupported_match_criteria() {
+        let cases = [
+            ("Match bogus x", "bogus"),
+            ("Match \u{a0}host demo", "\u{a0}host"),
+            ("Match host a b c", "b"),
+            ("Match !Tag prod", "!Tag"),
+            ("Match address 10.0.0.1", "address"),
+        ];
+        for (line, expected) in cases {
+            assert!(
+                matches!(
+                    parse_match_line(line),
+                    Err(SshParserError::UnsupportedMatchCriterion(criterion)) if criterion == expected
+                ),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_unquote_match_arguments() -> Result<(), SshParserError> {
+        assert_eq!(
+            parse_match_line(r#"Match exec "test -f /tmp/x" host "web*""#)?,
+            vec![
+                clause(MatchCriterion::Exec("test -f /tmp/x".to_string()), false),
+                clause(MatchCriterion::Host("web*".to_string()), false),
+            ]
+        );
+        assert_eq!(
+            parse_match_line(r#"Match exec "say \"hi\"" user="deploy""#)?,
+            vec![
+                clause(MatchCriterion::Exec(r#"say "hi""#.to_string()), false),
+                clause(MatchCriterion::User("deploy".to_string()), false),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn should_reject_invalid_localnetwork_lists() {
+        assert!(matches!(
+            parse_match_line("Match localnetwork 192.168.1.1/24"),
+            Err(SshParserError::InvalidLocalNetwork(list)) if list == "192.168.1.1/24"
+        ));
+        assert!(matches!(
+            parse_match_line("Match !localnetwork=10.0.0.0/8,example.com"),
+            Err(SshParserError::InvalidLocalNetwork(list)) if list == "10.0.0.0/8,example.com"
+        ));
+    }
+
+    #[test]
+    fn should_reject_match_without_criteria() {
+        for input in ["Match\n", "Match=\n", "=Match\n", r#"""Match"#] {
+            let result = SshConfig::default()
+                .default_algorithms(DefaultAlgorithms::empty())
+                .parse(&mut input.as_bytes(), ParseRule::STRICT);
+            assert!(
+                matches!(result, Err(SshParserError::MissingArgument)),
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_parse_match_blocks_in_strict_mode() -> Result<(), SshParserError> {
+        let input = concat!(
+            "Host web\n    User alice\n",
+            "Match host web user alice\x0c\n    Port\u{a0}2222\n",
+            "Match all\n    Compression yes\n",
+        );
+        let config = SshConfig::default()
+            .default_algorithms(DefaultAlgorithms::empty())
+            .parse(&mut input.as_bytes(), ParseRule::STRICT)?;
+
+        let hosts = config.get_hosts();
+        assert_eq!(hosts.len(), 4);
+        assert_eq!(
+            hosts[1].pattern,
+            vec![HostClause::new(String::from("web"), false)]
+        );
+        assert_eq!(hosts[1].criteria, None);
+        assert_eq!(hosts[1].params.port, None);
+        assert!(hosts[2].pattern.is_empty());
+        assert_eq!(
+            hosts[2].criteria,
+            Some(vec![
+                clause(MatchCriterion::Host("web".to_string()), false),
+                clause(MatchCriterion::User("alice".to_string()), false),
+            ])
+        );
+        assert_eq!(hosts[2].params.port, Some(2222));
+        assert_eq!(hosts[2].params.compression, None);
+        assert_eq!(
+            hosts[3].criteria,
+            Some(vec![clause(MatchCriterion::All, false)])
+        );
+        assert_eq!(hosts[3].params.compression, Some(true));
+
+        Ok(())
+    }
+
+    #[test]
+    fn should_keep_match_settings_out_of_the_previous_block() -> Result<(), SshParserError> {
+        let input = concat!(
+            "Host a\n    User alice\n",
+            "Match host b\n    Port 2222\n    Piropero yes\n    DynamicForward 1080\n",
+            "Host c\n    Compression yes\n",
+        );
+        let config = SshConfig::default()
+            .default_algorithms(DefaultAlgorithms::empty())
+            .parse(&mut input.as_bytes(), ParseRule::ALLOW_UNKNOWN_FIELDS)?;
+
+        let hosts = config.get_hosts();
+        assert_eq!(hosts[1].params.port, None);
+        assert!(hosts[1].params.ignored_fields.is_empty());
+        assert!(hosts[1].params.dynamic_forward.is_empty());
+        assert_eq!(hosts[2].params.port, Some(2222));
+        assert!(hosts[2].params.ignored_fields.contains_key("Piropero"));
+        assert_eq!(
+            hosts[2].params.dynamic_forward,
+            vec![ForwardListen::Port(1080)]
+        );
+        assert_eq!(hosts[3].params.port, None);
+        assert_eq!(hosts[3].params.compression, Some(true));
+
+        let a = config.query("a");
+        assert_eq!(a.user.as_deref(), Some("alice"));
+        assert_eq!(a.port, None);
+        assert!(a.ignored_fields.is_empty());
+        assert_eq!(config.query("c").port, None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn should_start_a_new_block_for_delimited_match_keywords() -> Result<(), SshParserError> {
+        for header in [
+            "=Match host new",
+            " \t= Match=host new",
+            r#"""Match host new"#,
+            r#"=Ma"tch"host new"#,
+            r#""Match" host new"#,
+            r#"Ma"tch"host new"#,
+        ] {
+            let input = format!("Host old\n{header}\n    Port 2222\n");
+            for rules in [ParseRule::STRICT, ParseRule::ALLOW_UNKNOWN_FIELDS] {
+                let config = SshConfig::default().parse(&mut input.as_bytes(), rules)?;
+                assert_eq!(config.query("old").port, None, "{header}, {rules:?}");
+                assert_eq!(config.query("new").port, Some(2222), "{header}, {rules:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn should_skip_only_one_empty_token_before_match() -> Result<(), SshParserError> {
+        for header in ["==Match host new", r#"= ""Match host new"#] {
+            let input = format!("Host old\n{header}\n    Port 2222\n");
+            let config = SshConfig::default()
+                .parse(&mut input.as_bytes(), ParseRule::ALLOW_UNKNOWN_FIELDS)?;
+            assert_eq!(config.query("old").port, Some(2222), "{header}");
+            assert_eq!(config.query("new").port, None, "{header}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn should_reject_invalid_match_lines_in_every_parse_mode() {
+        for rules in [ParseRule::STRICT, ParseRule::ALLOW_UNKNOWN_FIELDS] {
+            for (header, expected) in [
+                ("Match bogus x", "bogus"),
+                ("=Match bogus x", "bogus"),
+                (r#"="Match"=host demo"#, "=host"),
+                ("Match \x0chost demo", "\x0chost"),
+            ] {
+                let input = format!("Host a\n    User alice\n{header}\n    Port 2222\n");
+                let result = SshConfig::default()
+                    .default_algorithms(DefaultAlgorithms::empty())
+                    .parse(&mut input.as_bytes(), rules);
+                assert!(
+                    matches!(
+                        result,
+                        Err(SshParserError::UnsupportedMatchCriterion(criterion)) if criterion == expected
+                    ),
+                    "{header:?}, {rules:?}"
+                );
+            }
+            for line in ["Match host 'new", r#"Match host "new"#] {
+                assert!(
+                    matches!(
+                        SshConfig::default().parse(&mut line.as_bytes(), rules),
+                        Err(SshParserError::InvalidQuotes)
+                    ),
+                    "{line}, {rules:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_inherit_global_ignore_unknown_across_readers_in_match() -> Result<(), SshParserError>
+    {
+        let included = NamedTempFile::new()?;
+        let include = format!("Include {path}\n", path = included.path().display());
+        for (first, second) in [
+            (String::new(), "IgnoreUnknown FutureOption\n"),
+            (
+                format!("{include}IgnoreUnknown FutureOption\n"),
+                "IgnoreUnknown OtherOption\n",
+            ),
+        ] {
+            let config = parse_strict(&first, DefaultAlgorithms::empty())?;
+            let block = "Match host demo\n    FutureOption on\n    Port 2222\n";
+            let input = format!("{second}{block}");
+            let config = config.parse(&mut input.as_bytes(), ParseRule::STRICT)?;
+            assert_eq!(config.query("demo").port, Some(2222));
+            let config = config.parse(&mut block.as_bytes(), ParseRule::STRICT)?;
+            assert_eq!(config.query("other").port, None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn should_inherit_global_ignore_unknown_across_includes_in_match() -> Result<(), SshParserError>
+    {
+        let included = NamedTempFile::new()?;
+        let include = format!("Include {path}\n", path = included.path().display());
+        for prefix in [
+            format!("IgnoreUnknown FutureOption\n{include}"),
+            format!("{include}IgnoreUnknown FutureOption\n"),
+            format!("{include}IgnoreUnknown FutureOption\n{include}"),
+        ] {
+            let input = format!("{prefix}Match host demo\n    FutureOption on\n    Port 2222\n");
+            let config = parse_strict(&input, DefaultAlgorithms::empty())?;
+            assert_eq!(config.query("demo").port, Some(2222));
+            assert_eq!(config.query("other").port, None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn should_include_files_only_under_a_matching_match_block() -> Result<(), SshParserError> {
+        let mut included = NamedTempFile::new().expect("Failed to create included file");
+        included.write_all(b"User deploy\nHost prod-db\n    Port 5432\n")?;
+
+        let config = format!(
+            "Match host prod-*\n    Include {included}\n    Compression yes\n",
+            included = included.path().display(),
+        );
+        let config = SshConfig::default()
+            .default_algorithms(DefaultAlgorithms::empty())
+            .parse(&mut config.as_bytes(), ParseRule::STRICT)?;
+
+        let web = config.query("prod-web");
+        assert_eq!(web.user.as_deref(), Some("deploy"));
+        assert_eq!(web.port, None);
+        assert_eq!(web.compression, Some(true));
+
+        let db = config.query("prod-db");
+        assert_eq!(db.user.as_deref(), Some("deploy"));
+        assert_eq!(db.port, Some(5432));
+        assert_eq!(db.compression, Some(true));
+
+        let dev = config.query("dev");
+        assert_eq!(dev.user, None);
+        assert_eq!(dev.port, None);
+        assert_eq!(dev.compression, None);
+
+        let serialized = config.to_string();
+        let reparsed = SshConfig::default()
+            .default_algorithms(DefaultAlgorithms::empty())
+            .parse(&mut serialized.as_bytes(), ParseRule::STRICT)?;
+        for host in ["prod-web", "prod-db", "dev"] {
+            assert_eq!(reparsed.query(host), config.query(host), "{host}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn should_preserve_scoped_user_for_later_match_when_serialized() -> Result<(), SshParserError> {
+        let mut included = NamedTempFile::new()?;
+        included.write_all(b"User deploy\n")?;
+        let input = format!(
+            "Host prod\n    Include {included}\nMatch user deploy\n    Port 2222\n",
+            included = included.path().display(),
+        );
+        let config = parse_strict(&input, DefaultAlgorithms::empty())?;
+        let reparsed = parse_strict(&config.to_string(), DefaultAlgorithms::empty())?;
+        for (host, port) in [("prod", Some(2222)), ("dev", None)] {
+            assert_eq!(config.query(host).port, port, "{host}");
+            assert_eq!(reparsed.query(host).port, port, "{host}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn should_keep_match_block_active_after_include_changes_its_inputs()
+    -> Result<(), SshParserError> {
+        let mut included = NamedTempFile::new().expect("Failed to create included file");
+        included.write_all(b"User bob\n")?;
+
+        let config = format!(
+            "Match user alice\n    Include {included}\n    Port 2222\n",
+            included = included.path().display(),
+        );
+        let config = SshConfig::default()
+            .default_algorithms(DefaultAlgorithms::empty())
+            .parse(&mut config.as_bytes(), ParseRule::STRICT)?;
+
+        let params = config.query_with(&HostQuery::new("h").local_user("alice"));
+        assert_eq!(params.user.as_deref(), Some("bob"));
+        assert_eq!(params.port, Some(2222));
+
+        Ok(())
+    }
+
+    #[test]
+    fn should_ignore_match_blocks_included_under_an_inactive_block() -> Result<(), SshParserError> {
+        let mut included = NamedTempFile::new().expect("Failed to create included file");
+        included.write_all(b"Match all\n    Port 2222\n")?;
+
+        let config = format!(
+            "Host other\n    Include {included}\nMatch all\n    User fallback\n",
+            included = included.path().display(),
+        );
+        let config = SshConfig::default()
+            .default_algorithms(DefaultAlgorithms::empty())
+            .parse(&mut config.as_bytes(), ParseRule::STRICT)?;
+
+        let h = config.query("h");
+        assert_eq!(h.port, None);
+        assert_eq!(h.user.as_deref(), Some("fallback"));
+        assert_eq!(config.query("other").port, Some(2222));
+
+        Ok(())
     }
 }

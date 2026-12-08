@@ -26,7 +26,7 @@ const STRUCT_DOC: &str = r#"/// Describes the ssh configuration of a host.
 ///
 /// Typed fields represent supported host settings from OpenSSH's `readconf.c` at tag `@TAG@`.
 /// Deprecated, ignored, and unsupported keywords retain their arguments in [`Self::unsupported_fields`].
-/// `Host` and `Include` control parsing. Strict parsing rejects `Match`.
+/// `Host`, `Match`, and `Include` control parsing.
 /// Configuration is described in this document: <http://man.openbsd.org/OpenBSD-current/man5/ssh_config.5>
 ///
 /// # Examples
@@ -109,7 +109,7 @@ const OVERWRITE_TAIL: &str = r#"        for (ignored_field, args) in &b.ignored_
         match field {
 "#;
 
-const UPDATE_TAIL: &str = r#"            Field::Host | Field::Include => { /* handled in `SshConfigParser::parse` */ }
+const UPDATE_TAIL: &str = r#"            Field::Host | Field::Include | Field::Match => { /* handled in `SshConfigParser::parse` */ }
             Field::Ignored(keyword) | Field::Deprecated(keyword) | Field::Unsupported(keyword) => {
                 self.unsupported_fields.insert(keyword.to_string(), args);
             }
@@ -225,7 +225,7 @@ fn write_struct(out: &mut String, params: &[Param]) -> anyhow::Result<()> {
             ValueKind::AppendList | ValueKind::Paths | ValueKind::Repeat { .. }
         ) {
             out.push_str("    ///\n");
-            out.push_str("    /// Collected from every matching `Host` block.\n");
+            out.push_str("    /// Collected from every matching `Host` or `Match` block.\n");
         }
         if keyword.macos_only {
             out.push_str("    ///\n");

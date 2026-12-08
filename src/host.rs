@@ -6,29 +6,63 @@ use std::fmt;
 
 use wildmatch::WildMatch;
 
-use super::HostParams;
+use super::{HostParams, MatchClause};
 
 /// Describes the rules to be used for a certain host
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
     /// List of hosts for which params are valid. String is string pattern, bool is whether condition is negated
     pub pattern: Vec<HostClause>,
+    /// Criteria of a `Match` block. `None` for a `Host` block.
+    pub criteria: Option<Vec<MatchClause>>,
     pub params: HostParams,
 }
 
 impl Host {
+    /// Creates a new `Host` block from its patterns and parameters.
     pub fn new(pattern: Vec<HostClause>, params: HostParams) -> Self {
-        Self { pattern, params }
+        Self {
+            pattern,
+            criteria: None,
+            params,
+        }
     }
 
-    /// Returns whether `host` argument intersects the host clauses
+    /// Creates a new `Match` block from its criteria and parameters.
+    ///
+    /// The `pattern` of a `Match` block is empty.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use ssh2_config::{DefaultAlgorithms, Host, HostParams, MatchClause, MatchCriterion};
+    ///
+    /// let host = Host::new_match(
+    ///     vec![MatchClause::new(MatchCriterion::Host("web*".to_string()), false)],
+    ///     HostParams::new(&DefaultAlgorithms::default()),
+    /// );
+    /// assert!(host.criteria.is_some());
+    /// assert!(!host.intersects("web1"));
+    /// ```
+    pub fn new_match(criteria: Vec<MatchClause>, params: HostParams) -> Self {
+        Self {
+            pattern: Vec::new(),
+            criteria: Some(criteria),
+            params,
+        }
+    }
+
+    /// Returns whether `host` argument intersects the host clauses.
+    ///
+    /// This is always `false` for a `Match` block, whose criteria are evaluated by
+    /// [`SshConfig::query_with`](crate::SshConfig::query_with) instead.
     pub fn intersects(&self, host: &str) -> bool {
-        clauses_intersect(&self.pattern, host)
+        self.criteria.is_none() && clauses_intersect(&self.pattern, host)
     }
 }
 
 /// Returns whether a host name intersects a list of host clauses.
-pub(crate) fn clauses_intersect(clauses: &[HostClause], host: &str) -> bool {
+fn clauses_intersect(clauses: &[HostClause], host: &str) -> bool {
     let mut has_matched = false;
     for entry in clauses {
         let matches = entry.intersects(host);
@@ -148,6 +182,16 @@ mod tests {
 
         let negated_clause = HostClause::new("192.168.1.1".to_string(), true);
         assert_eq!(negated_clause.to_string(), "!192.168.1.1");
+    }
+
+    #[test]
+    fn should_ignore_host_patterns_for_match_blocks() {
+        let mut host = Host::new_match(
+            vec![MatchClause::new(crate::MatchCriterion::All, false)],
+            HostParams::new(&DefaultAlgorithms::default()),
+        );
+        host.pattern.push(HostClause::new("*".to_string(), false));
+        assert!(!host.intersects("web"));
     }
 
     #[test]
