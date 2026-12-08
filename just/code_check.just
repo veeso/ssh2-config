@@ -30,12 +30,11 @@ deny args="":
 scan_secrets *args=".":
   trufflehog filesystem {{ args }} --results=verified,unknown --fail --fail-on-scan-errors --no-update
 
-# Regenerate and verify the OpenSSH default algorithms.
+# Regenerate the OpenSSH sources and fail if they differ from the committed ones.
 [group('code-check')]
-check_default_algorithms:
-  cargo build --features reload-ssh-algo
-  rustup run nightly rustfmt --edition 2024 src/default_algorithms/openssh.rs
-  git diff --exit-code -- src/default_algorithms/openssh.rs
+check_openssh_sources:
+  just generate_openssh_sources
+  git diff --exit-code -- src/default_algorithms/openssh.rs src/parser/field/openssh.rs src/params/host_params.rs
 
 # Run the complete local quality gate.
 [group('code-check')]

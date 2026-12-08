@@ -134,11 +134,9 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-cargo-default-algorithms-${{ hashFiles('**/Cargo.lock') }}
-      - name: Install nightly rustfmt
-        run: rustup toolchain install nightly --profile minimal --component rustfmt
       - name: Install just
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
           just-version: 1.58.0
       - name: Check generated source
-        run: just check_default_algorithms
+        run: just check_openssh_sources

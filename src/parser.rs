@@ -14,11 +14,12 @@ use thiserror::Error;
 
 use super::{Host, HostClause, HostParams, HostScope, SshConfig};
 use crate::params::AlgorithmsRule;
-use crate::{DefaultAlgorithms, RemoteForward, RemoteForwardDestination, RemoteForwardListen};
+use crate::{DefaultAlgorithms, ForwardDestination, ForwardListen, RemoteForward};
 
 // modules
 mod field;
-use field::Field;
+mod value;
+pub(crate) use field::Field;
 
 pub type SshParserResult<T> = Result<T, SshParserError>;
 
@@ -49,6 +50,8 @@ pub enum SshParserError {
     ExpectedPort,
     #[error("expected unsigned value")]
     ExpectedUnsigned,
+    #[error("expected time value")]
+    ExpectedTime,
     #[error("expected algorithms")]
     ExpectedAlgorithms,
     #[error("expected path")]
@@ -69,17 +72,17 @@ pub enum SshParserError {
     Glob(#[from] glob::GlobError),
     #[error("invalid quotes")]
     InvalidQuotes,
-    /// The `RemoteForward` arguments do not match an OpenSSH forwarding form.
-    #[error("invalid RemoteForward arguments: {0:?}")]
-    InvalidRemoteForward(Vec<String>),
+    /// Invalid arguments for `LocalForward`, `DynamicForward`, or `RemoteForward`.
+    #[error("invalid forward arguments: {0:?}")]
+    InvalidForward(Vec<String>),
     #[error("missing argument")]
     MissingArgument,
     #[error("pattern error: {0}")]
     PatternError(#[from] glob::PatternError),
     #[error("unknown field: {0}")]
     UnknownField(String, Vec<String>),
-    #[error("unknown field: {0}")]
-    UnsupportedField(String, Vec<String>),
+    #[error("unsupported value: {0}")]
+    UnsupportedValue(String),
 }
 
 bitflags! {
@@ -90,8 +93,6 @@ bitflags! {
         const STRICT = 0b00000000;
         /// Allow unknown field
         const ALLOW_UNKNOWN_FIELDS = 0b00000001;
-        /// Allow unsupported fields
-        const ALLOW_UNSUPPORTED_FIELDS = 0b00000010;
     }
 }
 
@@ -133,9 +134,9 @@ impl SshConfigParser {
             let line = match lines.next() {
                 None => break,
                 Some(Err(err)) => return Err(SshParserError::Io(err)),
-                Some(Ok(line)) => Self::strip_comments(line.trim()),
+                Some(Ok(line)) => line,
             };
-            if line.is_empty() {
+            if line.trim().is_empty() || line.trim_start().starts_with('#') {
                 continue;
             }
             // tokenize
@@ -204,24 +205,7 @@ impl SshConfigParser {
                     args,
                     &mut config.hosts[current_host_index],
                     include.home.as_deref(),
-                )
-                .or_else(|err| match err {
-                    // If we're allowing unsupported fields to be parsed, add them to the map
-                    SshParserError::UnsupportedField(field, args)
-                        if rules.intersects(ParseRule::ALLOW_UNSUPPORTED_FIELDS) =>
-                    {
-                        config.hosts[current_host_index]
-                            .params
-                            .unsupported_fields
-                            .insert(field, args);
-                        Ok(())
-                    }
-                    // Eat the error here to not break the API with this change
-                    // Also it'd be weird to error on correct ssh_config's just because they're
-                    // not supported by this library
-                    SshParserError::UnsupportedField(_, _) => Ok(()),
-                    e => Err(e),
-                })?;
+                )?;
             }
         }
 
@@ -370,239 +354,7 @@ impl SshConfigParser {
         home: Option<&Path>,
     ) -> SshParserResult<()> {
         trace!("parsing field {field:?} with args {args:?}",);
-        let params = &mut host.params;
-        match field {
-            Field::AddKeysToAgent => {
-                let value = Self::parse_boolean(args)?;
-                trace!("add_keys_to_agent: {value}",);
-                params.add_keys_to_agent = Some(value);
-            }
-            Field::BindAddress => {
-                let value = Self::parse_string(args)?;
-                trace!("bind_address: {value}",);
-                params.bind_address = Some(value);
-            }
-            Field::BindInterface => {
-                let value = Self::parse_string(args)?;
-                trace!("bind_interface: {value}",);
-                params.bind_interface = Some(value);
-            }
-            Field::CaSignatureAlgorithms => {
-                let rule = Self::parse_algos(args)?;
-                trace!("ca_signature_algorithms: {rule:?}",);
-                params.ca_signature_algorithms.apply(rule);
-            }
-            Field::CertificateFile => {
-                let value = Self::parse_path(args, home)?;
-                trace!("certificate_file: {value:?}",);
-                params.certificate_file = Some(value);
-            }
-            Field::Ciphers => {
-                let rule = Self::parse_algos(args)?;
-                trace!("ciphers: {rule:?}",);
-                params.ciphers.apply(rule);
-            }
-            Field::Compression => {
-                let value = Self::parse_boolean(args)?;
-                trace!("compression: {value}",);
-                params.compression = Some(value);
-            }
-            Field::ConnectTimeout => {
-                let value = Self::parse_duration(args)?;
-                trace!("connect_timeout: {value:?}",);
-                params.connect_timeout = Some(value);
-            }
-            Field::ConnectionAttempts => {
-                let value = Self::parse_unsigned(args)?;
-                trace!("connection_attempts: {value}",);
-                params.connection_attempts = Some(value);
-            }
-            Field::ForwardAgent => {
-                let value = Self::parse_boolean(args)?;
-                trace!("forward_agent: {value}",);
-                params.forward_agent = Some(value);
-            }
-            Field::Host => { /* already handled before */ }
-            Field::HostKeyAlgorithms => {
-                let rule = Self::parse_algos(args)?;
-                trace!("host_key_algorithm: {rule:?}",);
-                params.host_key_algorithms.apply(rule);
-            }
-            Field::HostName => {
-                let value = Self::parse_string(args)?;
-                trace!("host_name: {value}",);
-                params.host_name = Some(value);
-            }
-            Field::Include => { /* handled in `parse` before `update_host` is called */ }
-            Field::IdentityFile => {
-                let value = Self::parse_path_list(args, home)?;
-                trace!("identity_file: {value:?}",);
-                if let Some(existing) = &mut params.identity_file {
-                    existing.extend(value);
-                } else {
-                    params.identity_file = Some(value);
-                }
-            }
-            Field::IgnoreUnknown => {
-                let value = Self::parse_comma_separated_list(args)?;
-                trace!("ignore_unknown: {value:?}",);
-                params.ignore_unknown = Some(value);
-            }
-            Field::KexAlgorithms => {
-                let rule = Self::parse_algos(args)?;
-                trace!("kex_algorithms: {rule:?}",);
-                params.kex_algorithms.apply(rule);
-            }
-            Field::Mac => {
-                let rule = Self::parse_algos(args)?;
-                trace!("mac: {rule:?}",);
-                params.mac.apply(rule);
-            }
-            Field::Port => {
-                let value = Self::parse_port(args)?;
-                trace!("port: {value}",);
-                params.port = Some(value);
-            }
-            Field::ProxyJump => {
-                let rule = Self::parse_comma_separated_list(args)?;
-                trace!("proxy_jump: {rule:?}",);
-                params.proxy_jump = Some(rule);
-            }
-            Field::PubkeyAcceptedAlgorithms => {
-                let rule = Self::parse_algos(args)?;
-                trace!("pubkey_accepted_algorithms: {rule:?}",);
-                params.pubkey_accepted_algorithms.apply(rule);
-            }
-            Field::PubkeyAuthentication => {
-                let value = Self::parse_boolean(args)?;
-                trace!("pubkey_authentication: {value}",);
-                params.pubkey_authentication = Some(value);
-            }
-            Field::RemoteForward => {
-                let value = Self::parse_remote_forward(args)?;
-                trace!("remote_forward: {value}",);
-                params.remote_forward.push(value);
-            }
-            Field::ServerAliveInterval => {
-                let value = Self::parse_duration(args)?;
-                trace!("server_alive_interval: {value:?}",);
-                params.server_alive_interval = Some(value);
-            }
-            Field::TcpKeepAlive => {
-                let value = Self::parse_boolean(args)?;
-                trace!("tcp_keep_alive: {value}",);
-                params.tcp_keep_alive = Some(value);
-            }
-            #[cfg(target_os = "macos")]
-            Field::UseKeychain => {
-                let value = Self::parse_boolean(args)?;
-                trace!("use_keychain: {value}",);
-                params.use_keychain = Some(value);
-            }
-            Field::User => {
-                let value = Self::parse_string(args)?;
-                trace!("user: {value}",);
-                params.user = Some(value);
-            }
-            // -- unimplemented fields
-            Field::AddressFamily
-            | Field::AFSTokenPassing
-            | Field::BatchMode
-            | Field::CanonicalDomains
-            | Field::CanonicalizeFallbackLocal
-            | Field::CanonicalizeHostname
-            | Field::CanonicalizeMaxDots
-            | Field::CanonicalizePermittedCNAMEs
-            | Field::ChannelTimeout
-            | Field::CheckHostIP
-            | Field::Cipher
-            | Field::ClearAllForwardings
-            | Field::CompressionLevel
-            | Field::ControlMaster
-            | Field::ControlPath
-            | Field::ControlPersist
-            | Field::DynamicForward
-            | Field::EnableEscapeCommandline
-            | Field::EnableSSHKeysign
-            | Field::EscapeChar
-            | Field::ExitOnForwardFailure
-            | Field::FallBackToRsh
-            | Field::FingerprintHash
-            | Field::ForkAfterAuthentication
-            | Field::ForwardX11
-            | Field::ForwardX11Timeout
-            | Field::ForwardX11Trusted
-            | Field::GatewayPorts
-            | Field::GlobalKnownHostsFile
-            | Field::GlobalKnownHostsFile2
-            | Field::GSSAPIAuthentication
-            | Field::GSSAPIDelegateCredentials
-            | Field::HashKnownHosts
-            | Field::HostbasedAcceptedAlgorithms
-            | Field::HostbasedAuthentication
-            | Field::HostKeyAlias
-            | Field::HostbasedKeyTypes
-            | Field::IdentitiesOnly
-            | Field::IdentityAgent
-            | Field::IPQoS
-            | Field::KbdInteractiveAuthentication
-            | Field::KbdInteractiveDevices
-            | Field::KerberosAuthentication
-            | Field::KerberosTGTPassing
-            | Field::KnownHostsCommand
-            | Field::LocalCommand
-            | Field::LocalForward
-            | Field::LogLevel
-            | Field::LogVerbose
-            | Field::NoHostAuthenticationForLocalhost
-            | Field::NumberOfPasswordPrompts
-            | Field::ObscureKeystrokeTiming
-            | Field::PasswordAuthentication
-            | Field::PermitLocalCommand
-            | Field::PermitRemoteOpen
-            | Field::PKCS11Provider
-            | Field::PreferredAuthentications
-            | Field::Protocol
-            | Field::ProxyCommand
-            | Field::ProxyUseFdpass
-            | Field::PubkeyAcceptedKeyTypes
-            | Field::RefuseConnection
-            | Field::RekeyLimit
-            | Field::RemoteCommand
-            | Field::RequestTTY
-            | Field::RequiredRSASize
-            | Field::RevokedHostKeys
-            | Field::RhostsAuthentication
-            | Field::RhostsRSAAuthentication
-            | Field::RSAAuthentication
-            | Field::SecurityKeyProvider
-            | Field::SendEnv
-            | Field::ServerAliveCountMax
-            | Field::SessionType
-            | Field::SetEnv
-            | Field::StdinNull
-            | Field::StreamLocalBindMask
-            | Field::StreamLocalBindUnlink
-            | Field::StrictHostKeyChecking
-            | Field::SyslogFacility
-            | Field::Tag
-            | Field::Tunnel
-            | Field::TunnelDevice
-            | Field::UpdateHostKeys
-            | Field::UsePrivilegedPort
-            | Field::UserKnownHostsFile
-            | Field::UserKnownHostsFile2
-            | Field::UseRoaming
-            | Field::UseRsh
-            | Field::VerifyHostKeyDNS
-            | Field::VersionAddendum
-            | Field::VisualHostKey
-            | Field::WarnWeakCrypto
-            | Field::XAuthLocation => {
-                return Err(SshParserError::UnsupportedField(field.to_string(), args));
-            }
-        }
-        Ok(())
+        host.params.update(field, args, home)
     }
 
     /// Resolve the include path for a given path match.
@@ -738,6 +490,27 @@ impl SshConfigParser {
         let other_tokens = other_tokens.trim().trim_start_matches('=').trim();
         trace!("other tokens trimmed: '{other_tokens}'",);
 
+        let field = match Field::from_str(field) {
+            Ok(field) if field.takes_command() => {
+                let command = if field == Field::VersionAddendum {
+                    other_tokens
+                        .split('#')
+                        .next()
+                        .unwrap_or_default()
+                        .trim_end()
+                } else {
+                    other_tokens
+                };
+                if command.is_empty() {
+                    return Err(SshParserError::MissingArgument);
+                }
+                return Ok((field, vec![command.to_string()]));
+            }
+            field => field,
+        };
+        let other_tokens = Self::strip_comments(other_tokens);
+        let other_tokens = other_tokens.trim_end();
+
         // Validate quotes - count unescaped quotes (not preceded by backslash)
         let unescaped_quote_count = Self::count_unescaped_quotes(other_tokens);
         if unescaped_quote_count % 2 != 0 {
@@ -747,34 +520,32 @@ impl SshConfigParser {
         // split arguments while respecting quoted spans (whitespace inside quotes is preserved)
         let raw_tokens = Self::split_args_respecting_quotes(other_tokens);
 
-        // if entire args is a single fully-quoted token, strip quotes and unescape
-        let args = if raw_tokens.len() == 1
-            && raw_tokens[0].starts_with('"')
-            && raw_tokens[0].len() >= 2
-            && Self::ends_with_unescaped_quote(&raw_tokens[0])
-        {
-            trace!("quoted args: '{}'", raw_tokens[0]);
-            let t = &raw_tokens[0];
-            let content = &t[1..t.len() - 1];
-            vec![Self::unescape_string(content)]
-        } else {
-            trace!("split args: {:?}", raw_tokens);
-            raw_tokens
-        };
+        let args = raw_tokens
+            .iter()
+            .map(|arg| Self::unquote_argument(arg))
+            .collect();
 
-        match Field::from_str(field) {
+        match field {
             Ok(field) => Ok((field, args)),
-            Err(_) => Err(SshParserError::UnknownField(field.to_string(), args)),
+            Err(name) => Err(SshParserError::UnknownField(name, args)),
         }
     }
 
     // -- value parsers
 
+    fn one_arg(args: &[String]) -> SshParserResult<&String> {
+        match args {
+            [value] => Ok(value),
+            [] => Err(SshParserError::MissingArgument),
+            [_, extra, ..] => Err(SshParserError::UnsupportedValue(extra.clone())),
+        }
+    }
+
     /// Parse boolean value.
     ///
     /// Like OpenSSH, accepts `yes`/`true` and `no`/`false`, case-insensitively.
-    fn parse_boolean(args: Vec<String>) -> SshParserResult<bool> {
-        let value = args.first().ok_or(SshParserError::MissingArgument)?;
+    pub(crate) fn parse_boolean(args: Vec<String>) -> SshParserResult<bool> {
+        let value = Self::one_arg(&args)?;
 
         if value.eq_ignore_ascii_case("yes") || value.eq_ignore_ascii_case("true") {
             Ok(true)
@@ -786,27 +557,97 @@ impl SshConfigParser {
     }
 
     /// Parse algorithms argument
-    fn parse_algos(args: Vec<String>) -> SshParserResult<AlgorithmsRule> {
-        let first = args.first().ok_or(SshParserError::MissingArgument)?;
+    pub(crate) fn parse_algos(args: Vec<String>) -> SshParserResult<AlgorithmsRule> {
+        let first = Self::one_arg(&args)?;
 
         AlgorithmsRule::from_str(first)
     }
 
     /// Parse comma separated list arguments
-    fn parse_comma_separated_list(args: Vec<String>) -> SshParserResult<Vec<String>> {
-        match args
-            .first()
-            .map(|x| x.split(',').map(|x| x.to_string()).collect())
-        {
-            Some(args) => Ok(args),
-            _ => Err(SshParserError::MissingArgument),
-        }
+    pub(crate) fn parse_comma_separated_list(args: Vec<String>) -> SshParserResult<Vec<String>> {
+        Ok(Self::one_arg(&args)?
+            .split(',')
+            .map(str::to_string)
+            .collect())
     }
 
-    /// Parse duration argument
-    fn parse_duration(args: Vec<String>) -> SshParserResult<Duration> {
-        let value = Self::parse_unsigned(args)?;
-        Ok(Duration::from_secs(value as u64))
+    /// Parse a time argument like OpenSSH's `parse_time` in `readconf.c`.
+    ///
+    /// Accepts `none`, which returns `None`, or the OpenSSH time format, such as `90` or `1h30m`.
+    pub(crate) fn parse_time(args: Vec<String>) -> SshParserResult<Option<Duration>> {
+        let value = Self::one_arg(&args)?;
+        if value == "none" {
+            return Ok(None);
+        }
+        Self::convert_time(value)
+            .map(|secs| Some(Duration::from_secs(secs)))
+            .ok_or(SshParserError::ExpectedTime)
+    }
+
+    /// Convert an OpenSSH time string to whole seconds, like `convtime()` in OpenSSH's `misc.c`.
+    ///
+    /// The string is a sequence of components, each made of digits and an optional unit
+    /// (`s`, `m`, `h`, `d`, `w`, in any case). Only seconds, written with `s` or no unit,
+    /// may have a fraction, and only one component may be in seconds.
+    fn convert_time(s: &str) -> Option<u64> {
+        let mut rest = s;
+        let mut total = 0f64;
+        let mut seen_seconds = false;
+
+        if rest.is_empty() {
+            return None;
+        }
+        while !rest.is_empty() {
+            let digits_len = rest
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(rest.len());
+            let (number, tail) = rest.split_at(digits_len);
+            if number.is_empty() {
+                return None;
+            }
+            let value = number.parse::<f64>().ok()?;
+            let mut chars = tail.chars();
+            let multiplier = match chars.next() {
+                None | Some('s' | 'S') => {
+                    if std::mem::replace(&mut seen_seconds, true) {
+                        return None;
+                    }
+                    1.0
+                }
+                Some('m' | 'M') => 60.0,
+                Some('h' | 'H') => 3600.0,
+                Some('d' | 'D') => 86_400.0,
+                Some('w' | 'W') => 604_800.0,
+                Some(_) => return None,
+            };
+            if number.contains('.') && (multiplier > 1.0 || number.ends_with('.')) {
+                return None;
+            }
+            total += value * multiplier;
+            rest = chars.as_str();
+        }
+
+        (total <= f64::from(i32::MAX)).then_some(total as u64)
+    }
+
+    /// Parse a multistate argument into `T`, such as an enum generated from a `multistate_*` table.
+    pub(crate) fn parse_multistate<T: FromStr>(args: Vec<String>) -> SshParserResult<T> {
+        let value = Self::one_arg(&args)?;
+        T::from_str(value).map_err(|_| SshParserError::UnsupportedValue(value.clone()))
+    }
+
+    /// Parse nonempty list arguments. OpenSSH requires `none` to appear alone.
+    pub(crate) fn parse_string_list(args: Vec<String>) -> SshParserResult<Vec<String>> {
+        if args.is_empty() {
+            return Err(SshParserError::MissingArgument);
+        }
+        if let Some(invalid) = args
+            .iter()
+            .find(|arg| arg.is_empty() || (args.len() > 1 && arg.eq_ignore_ascii_case("none")))
+        {
+            return Err(SshParserError::UnsupportedValue(invalid.clone()));
+        }
+        Ok(args)
     }
 
     /// Parse host argument.
@@ -830,22 +671,16 @@ impl SshConfigParser {
     }
 
     /// Parse a list of paths
-    fn parse_path_list(args: Vec<String>, home: Option<&Path>) -> SshParserResult<Vec<PathBuf>> {
+    pub(crate) fn parse_path_list(
+        args: Vec<String>,
+        home: Option<&Path>,
+    ) -> SshParserResult<Vec<PathBuf>> {
         if args.is_empty() {
             return Err(SshParserError::MissingArgument);
         }
         args.iter()
             .map(|x| Self::parse_path_arg(x.as_str(), home))
             .collect()
-    }
-
-    /// Parse path argument
-    fn parse_path(args: Vec<String>, home: Option<&Path>) -> SshParserResult<PathBuf> {
-        if let Some(s) = args.first() {
-            Self::parse_path_arg(s, home)
-        } else {
-            Err(SshParserError::MissingArgument)
-        }
     }
 
     /// Parse path argument, expanding a leading `~` or `~` plus a path separator against `home`
@@ -900,51 +735,58 @@ impl SshConfigParser {
     }
 
     /// Parse port number argument
-    fn parse_port(args: Vec<String>) -> SshParserResult<u16> {
-        match args.first().map(|x| u16::from_str(x)) {
-            Some(Ok(val)) => Ok(val),
-            Some(Err(_)) => Err(SshParserError::ExpectedPort),
-            None => Err(SshParserError::MissingArgument),
-        }
+    pub(crate) fn parse_port(args: Vec<String>) -> SshParserResult<u16> {
+        Self::one_arg(&args)?
+            .parse()
+            .map_err(|_| SshParserError::ExpectedPort)
     }
 
     /// Parse a complete remote forwarding specification.
-    fn parse_remote_forward(args: Vec<String>) -> SshParserResult<RemoteForward> {
+    pub(crate) fn parse_remote_forward(args: Vec<String>) -> SshParserResult<RemoteForward> {
         if !(1..=2).contains(&args.len()) {
-            return Err(SshParserError::InvalidRemoteForward(args));
+            return Err(SshParserError::InvalidForward(args));
         }
 
-        let listen_argument = Self::normalize_forward_argument(&args[0]);
-        let listen = if listen_argument.contains('/') {
-            RemoteForwardListen::UnixSocket(PathBuf::from(listen_argument))
-        } else if let Ok(port) = u16::from_str(&listen_argument) {
-            RemoteForwardListen::Port(port)
-        } else if let Some((host, port)) = Self::parse_forward_host(&listen_argument, true) {
-            RemoteForwardListen::Host { host, port }
-        } else {
-            return Err(SshParserError::InvalidRemoteForward(args));
+        let Some(listen) = Self::parse_forward_listen(&args[0]) else {
+            return Err(SshParserError::InvalidForward(args));
         };
-
-        let destination = if let Some(argument) = args.get(1) {
-            let argument = Self::normalize_forward_argument(argument);
-            if argument.contains('/') {
-                Some(RemoteForwardDestination::UnixSocket(PathBuf::from(
-                    argument,
-                )))
-            } else if let Some((host, port)) = Self::parse_forward_host(&argument, false) {
-                Some(RemoteForwardDestination::Host { host, port })
-            } else {
-                return Err(SshParserError::InvalidRemoteForward(args));
-            }
-        } else {
-            None
+        let destination = match args.get(1) {
+            Some(argument) => match Self::parse_forward_destination(argument) {
+                Some(destination) => Some(destination),
+                None => return Err(SshParserError::InvalidForward(args)),
+            },
+            None => None,
         };
 
         Ok(RemoteForward::new(listen, destination))
     }
 
-    /// Remove optional quotes and supported escapes from a forwarding argument.
-    fn normalize_forward_argument(argument: &str) -> String {
+    /// Parse the listening side of a forwarding specification.
+    pub(super) fn parse_forward_listen(argument: &str) -> Option<ForwardListen> {
+        let argument = Self::unquote_argument(argument);
+        if argument.contains('/') {
+            Some(ForwardListen::UnixSocket(PathBuf::from(argument)))
+        } else if let Ok(port) = u16::from_str(&argument) {
+            Some(ForwardListen::Port(port))
+        } else {
+            let (host, port) = Self::parse_forward_host(&argument, true)?;
+            Some(ForwardListen::Host { host, port })
+        }
+    }
+
+    /// Parse the destination side of a forwarding specification.
+    pub(super) fn parse_forward_destination(argument: &str) -> Option<ForwardDestination> {
+        let argument = Self::unquote_argument(argument);
+        if argument.contains('/') {
+            Some(ForwardDestination::UnixSocket(PathBuf::from(argument)))
+        } else {
+            let (host, port) = Self::parse_forward_host(&argument, false)?;
+            Some(ForwardDestination::Host { host, port })
+        }
+    }
+
+    /// Remove optional quotes and supported escapes from an argument.
+    pub(super) fn unquote_argument(argument: &str) -> String {
         if argument.starts_with('"')
             && argument.len() >= 2
             && Self::ends_with_unescaped_quote(argument)
@@ -979,21 +821,18 @@ impl SshConfigParser {
     }
 
     /// Parse string argument
-    fn parse_string(args: Vec<String>) -> SshParserResult<String> {
-        if let Some(s) = args.into_iter().next() {
-            Ok(s)
-        } else {
-            Err(SshParserError::MissingArgument)
-        }
+    pub(crate) fn parse_string(mut args: Vec<String>) -> SshParserResult<String> {
+        Self::one_arg(&args)?;
+        args.pop().ok_or(SshParserError::MissingArgument)
     }
 
     /// Parse unsigned argument
-    fn parse_unsigned(args: Vec<String>) -> SshParserResult<usize> {
-        match args.first().map(|x| usize::from_str(x)) {
-            Some(Ok(val)) => Ok(val),
-            Some(Err(_)) => Err(SshParserError::ExpectedUnsigned),
-            None => Err(SshParserError::MissingArgument),
-        }
+    pub(crate) fn parse_unsigned(args: Vec<String>) -> SshParserResult<usize> {
+        Self::one_arg(&args)?
+            .parse::<usize>()
+            .ok()
+            .filter(|value| *value <= i32::MAX as usize)
+            .ok_or(SshParserError::ExpectedUnsigned)
     }
 }
 
@@ -1008,19 +847,19 @@ mod tests {
     use tempfile::NamedTempFile;
 
     use super::*;
-    use crate::{DefaultAlgorithms, RemoteForward, RemoteForwardDestination, RemoteForwardListen};
+    use crate::{DefaultAlgorithms, ForwardDestination, ForwardListen, RemoteForward};
 
     #[test]
     fn should_parse_remote_forward_listeners() -> Result<(), SshParserError> {
         let cases = [
             (
                 vec!["8080"],
-                RemoteForward::new(RemoteForwardListen::Port(8080), None),
+                RemoteForward::new(ForwardListen::Port(8080), None),
             ),
             (
                 vec!["localhost:8080"],
                 RemoteForward::new(
-                    RemoteForwardListen::Host {
+                    ForwardListen::Host {
                         host: "localhost".to_string(),
                         port: 8080,
                     },
@@ -1030,7 +869,7 @@ mod tests {
             (
                 vec!["0.0.0.0:8080"],
                 RemoteForward::new(
-                    RemoteForwardListen::Host {
+                    ForwardListen::Host {
                         host: "0.0.0.0".to_string(),
                         port: 8080,
                     },
@@ -1040,7 +879,7 @@ mod tests {
             (
                 vec!["*:8080"],
                 RemoteForward::new(
-                    RemoteForwardListen::Host {
+                    ForwardListen::Host {
                         host: "*".to_string(),
                         port: 8080,
                     },
@@ -1050,7 +889,7 @@ mod tests {
             (
                 vec![":8080"],
                 RemoteForward::new(
-                    RemoteForwardListen::Host {
+                    ForwardListen::Host {
                         host: String::new(),
                         port: 8080,
                     },
@@ -1060,7 +899,7 @@ mod tests {
             (
                 vec!["[::1]:8080"],
                 RemoteForward::new(
-                    RemoteForwardListen::Host {
+                    ForwardListen::Host {
                         host: "::1".to_string(),
                         port: 8080,
                     },
@@ -1070,7 +909,7 @@ mod tests {
             (
                 vec!["/tmp/remote.sock"],
                 RemoteForward::new(
-                    RemoteForwardListen::UnixSocket(PathBuf::from("/tmp/remote.sock")),
+                    ForwardListen::UnixSocket(PathBuf::from("/tmp/remote.sock")),
                     None,
                 ),
             ),
@@ -1089,8 +928,8 @@ mod tests {
             (
                 vec!["8080", "localhost:80"],
                 RemoteForward::new(
-                    RemoteForwardListen::Port(8080),
-                    Some(RemoteForwardDestination::Host {
+                    ForwardListen::Port(8080),
+                    Some(ForwardDestination::Host {
                         host: "localhost".to_string(),
                         port: 80,
                     }),
@@ -1099,8 +938,8 @@ mod tests {
             (
                 vec!["/tmp/remote.sock", "/tmp/local.sock"],
                 RemoteForward::new(
-                    RemoteForwardListen::UnixSocket(PathBuf::from("/tmp/remote.sock")),
-                    Some(RemoteForwardDestination::UnixSocket(PathBuf::from(
+                    ForwardListen::UnixSocket(PathBuf::from("/tmp/remote.sock")),
+                    Some(ForwardDestination::UnixSocket(PathBuf::from(
                         "/tmp/local.sock",
                     ))),
                 ),
@@ -1108,8 +947,8 @@ mod tests {
             (
                 vec!["\"/tmp/remote socket\"", "[2001:db8::1]:443"],
                 RemoteForward::new(
-                    RemoteForwardListen::UnixSocket(PathBuf::from("/tmp/remote socket")),
-                    Some(RemoteForwardDestination::Host {
+                    ForwardListen::UnixSocket(PathBuf::from("/tmp/remote socket")),
+                    Some(ForwardDestination::Host {
                         host: "2001:db8::1".to_string(),
                         port: 443,
                     }),
@@ -1138,7 +977,7 @@ mod tests {
             let args = args.into_iter().map(str::to_string).collect();
             assert!(matches!(
                 SshConfigParser::parse_remote_forward(args),
-                Err(SshParserError::InvalidRemoteForward(_))
+                Err(SshParserError::InvalidForward(_))
             ));
         }
     }
@@ -1174,7 +1013,7 @@ mod tests {
             params.server_alive_interval.unwrap(),
             Duration::from_secs(40)
         );
-        assert_eq!(params.tcp_keep_alive.unwrap(), true);
+        assert_eq!(params.tcp_keep_alive, Some(crate::TcpKeepAlive::Yes));
         assert_eq!(params.ciphers.algorithms(), &["a-manella", "blowfish"]);
         assert_eq!(
             params.pubkey_accepted_algorithms.algorithms(),
@@ -1197,14 +1036,20 @@ mod tests {
         let params_172_26_104_4 = config.query("172.26.104.4");
 
         // cmdline overrides
-        assert_eq!(params_172_26_104_4.add_keys_to_agent.unwrap(), true);
+        assert_eq!(
+            params_172_26_104_4.add_keys_to_agent,
+            Some(crate::AddKeysToAgent::Yes { lifetime: None })
+        );
         assert_eq!(params_172_26_104_4.compression.unwrap(), true);
         assert_eq!(params_172_26_104_4.connection_attempts.unwrap(), 10);
         assert_eq!(
             params_172_26_104_4.connect_timeout.unwrap(),
             Duration::from_secs(60)
         );
-        assert_eq!(params_172_26_104_4.tcp_keep_alive.unwrap(), true);
+        assert_eq!(
+            params_172_26_104_4.tcp_keep_alive,
+            Some(crate::TcpKeepAlive::Yes)
+        );
 
         // all-hosts fallback options, merged with host-specific options
         assert_eq!(
@@ -1253,10 +1098,13 @@ mod tests {
             params_tostapane.connect_timeout.unwrap(),
             Duration::from_secs(60)
         );
-        assert_eq!(params_tostapane.tcp_keep_alive.unwrap(), true);
+        assert_eq!(
+            params_tostapane.tcp_keep_alive,
+            Some(crate::TcpKeepAlive::Yes)
+        );
         assert_eq!(
             params_tostapane.remote_forward,
-            vec![RemoteForward::new(RemoteForwardListen::Port(88), None)]
+            vec![RemoteForward::new(ForwardListen::Port(88), None)]
         );
         assert_eq!(params_tostapane.user.as_deref().unwrap(), "ciro-esposito");
 
@@ -1292,7 +1140,7 @@ mod tests {
         assert_eq!(params_192_168_1_30.user.as_deref().unwrap(), "nutellaro");
         assert_eq!(
             params_192_168_1_30.remote_forward,
-            vec![RemoteForward::new(RemoteForwardListen::Port(123), None)]
+            vec![RemoteForward::new(ForwardListen::Port(123), None)]
         );
 
         // cmdline overrides
@@ -1302,7 +1150,10 @@ mod tests {
             params_192_168_1_30.connect_timeout.unwrap(),
             Duration::from_secs(60)
         );
-        assert_eq!(params_192_168_1_30.tcp_keep_alive.unwrap(), true);
+        assert_eq!(
+            params_192_168_1_30.tcp_keep_alive,
+            Some(crate::TcpKeepAlive::Yes)
+        );
 
         // all-hosts fallback options
         assert_eq!(
@@ -1454,7 +1305,7 @@ mod tests {
         crate::test_log();
         let mut host = Host::new(vec![], HostParams::new(&DefaultAlgorithms::empty()));
         SshConfigParser::update_host(
-            Field::CaSignatureAlgorithms,
+            Field::CASignatureAlgorithms,
             vec![String::from("a,b,c")],
             &mut host,
             None,
@@ -1477,8 +1328,8 @@ mod tests {
             None,
         )?;
         assert_eq!(
-            host.params.certificate_file.as_deref().unwrap(),
-            Path::new("/tmp/a.crt")
+            host.params.certificate_file,
+            Some(vec![PathBuf::from("/tmp/a.crt")])
         );
         Ok(())
     }
@@ -1559,7 +1410,7 @@ mod tests {
         crate::test_log();
         let mut host = Host::new(vec![], HostParams::new(&DefaultAlgorithms::empty()));
         SshConfigParser::update_host(
-            Field::HostName,
+            Field::Hostname,
             vec![String::from("192.168.1.1")],
             &mut host,
             None,
@@ -1603,7 +1454,7 @@ mod tests {
     fn should_update_host_mac() -> Result<(), SshParserError> {
         crate::test_log();
         let mut host = Host::new(vec![], HostParams::new(&DefaultAlgorithms::empty()));
-        SshConfigParser::update_host(Field::Mac, vec![String::from("a,b,c")], &mut host, None)?;
+        SshConfigParser::update_host(Field::Macs, vec![String::from("a,b,c")], &mut host, None)?;
         assert_eq!(host.params.mac.algorithms(), &["a", "b", "c"]);
         Ok(())
     }
@@ -1644,7 +1495,10 @@ mod tests {
             &mut host,
             None,
         )?;
-        assert_eq!(host.params.pubkey_authentication.unwrap(), true);
+        assert_eq!(
+            host.params.pubkey_authentication,
+            Some(crate::PubkeyAuthentication::Yes)
+        );
         Ok(())
     }
 
@@ -1668,14 +1522,14 @@ mod tests {
             host.params.remote_forward,
             vec![
                 RemoteForward::new(
-                    RemoteForwardListen::Port(3005),
-                    Some(RemoteForwardDestination::Host {
+                    ForwardListen::Port(3005),
+                    Some(ForwardDestination::Host {
                         host: "localhost".to_string(),
                         port: 80,
                     }),
                 ),
                 RemoteForward::new(
-                    RemoteForwardListen::UnixSocket(PathBuf::from("/tmp/remote.sock")),
+                    ForwardListen::UnixSocket(PathBuf::from("/tmp/remote.sock")),
                     None,
                 ),
             ]
@@ -1701,15 +1555,15 @@ Host *
             config.query("test").remote_forward,
             vec![
                 RemoteForward::new(
-                    RemoteForwardListen::Port(8080),
-                    Some(RemoteForwardDestination::Host {
+                    ForwardListen::Port(8080),
+                    Some(ForwardDestination::Host {
                         host: "localhost".to_string(),
                         port: 80,
                     }),
                 ),
                 RemoteForward::new(
-                    RemoteForwardListen::UnixSocket(PathBuf::from("/tmp/remote socket")),
-                    Some(RemoteForwardDestination::UnixSocket(PathBuf::from(
+                    ForwardListen::UnixSocket(PathBuf::from("/tmp/remote socket")),
+                    Some(ForwardDestination::UnixSocket(PathBuf::from(
                         "/tmp/local socket",
                     ))),
                 ),
@@ -1740,12 +1594,12 @@ Host *
         crate::test_log();
         let mut host = Host::new(vec![], HostParams::new(&DefaultAlgorithms::empty()));
         SshConfigParser::update_host(
-            Field::TcpKeepAlive,
+            Field::TCPKeepAlive,
             vec![String::from("no")],
             &mut host,
             None,
         )?;
-        assert_eq!(host.params.tcp_keep_alive.unwrap(), false);
+        assert_eq!(host.params.tcp_keep_alive, Some(crate::TcpKeepAlive::No));
         Ok(())
     }
 
@@ -1759,56 +1613,12 @@ Host *
     }
 
     #[test]
-    fn should_not_update_host_if_unknown() -> Result<(), SshParserError> {
-        crate::test_log();
-        let mut host = Host::new(vec![], HostParams::new(&DefaultAlgorithms::empty()));
-        let result = SshConfigParser::update_host(
-            Field::PasswordAuthentication,
-            vec![String::from("yes")],
-            &mut host,
-            None,
-        );
-
-        match result {
-            Ok(_) | Err(SshParserError::UnsupportedField(_, _)) => Ok(()),
-            Err(e) => Err(e),
-        }?;
-
-        assert_eq!(host.params, HostParams::new(&DefaultAlgorithms::empty()));
-        Ok(())
-    }
-
-    #[test]
-    fn should_update_host_if_unsupported() -> Result<(), SshParserError> {
-        crate::test_log();
-        let mut host = Host::new(vec![], HostParams::new(&DefaultAlgorithms::empty()));
-        let result = SshConfigParser::update_host(
-            Field::PasswordAuthentication,
-            vec![String::from("yes")],
-            &mut host,
-            None,
-        );
-
-        match result {
-            Err(SshParserError::UnsupportedField(field, _)) => {
-                assert_eq!(field, "passwordauthentication");
-                Ok(())
-            }
-            Ok(_) => Ok(()),
-            Err(e) => Err(e),
-        }?;
-
-        assert_eq!(host.params, HostParams::new(&DefaultAlgorithms::empty()));
-        Ok(())
-    }
-
-    #[test]
     fn should_tokenize_line() -> Result<(), SshParserError> {
         crate::test_log();
         assert_eq!(
             SshConfigParser::tokenize_line("HostName 192.168.*.* 172.26.*.*")?,
             (
-                Field::HostName,
+                Field::Hostname,
                 vec![String::from("192.168.*.*"), String::from("172.26.*.*")]
             )
         );
@@ -1818,7 +1628,7 @@ Host *
                 "      HostName        192.168.*.*        172.26.*.*        "
             )?,
             (
-                Field::HostName,
+                Field::Hostname,
                 vec![String::from("192.168.*.*"), String::from("172.26.*.*")]
             )
         );
@@ -1959,26 +1769,66 @@ Host *
     }
 
     #[test]
-    fn should_parse_duration() -> Result<(), SshParserError> {
+    fn should_parse_time() -> Result<(), SshParserError> {
         crate::test_log();
-        assert_eq!(
-            SshConfigParser::parse_duration(vec![String::from("60")])?,
-            Duration::from_secs(60)
-        );
+        let cases = [
+            ("0", Some(0)),
+            ("90", Some(90)),
+            ("1h30m", Some(5400)),
+            ("1W", Some(604_800)),
+            ("1h30", Some(3630)),
+            ("2.9", Some(2)),
+            ("none", None),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                SshConfigParser::parse_time(vec![input.to_string()])?,
+                expected.map(Duration::from_secs),
+                "time {input}"
+            );
+        }
         Ok(())
     }
 
     #[test]
-    fn should_fail_parsing_duration() {
+    fn should_fail_parsing_time() {
         crate::test_log();
+        for input in ["5x", "m", "1.5m", "-1", "2147483648", "NONE"] {
+            assert!(
+                matches!(
+                    SshConfigParser::parse_time(vec![input.to_string()]),
+                    Err(SshParserError::ExpectedTime)
+                ),
+                "time {input}"
+            );
+        }
         assert!(matches!(
-            SshConfigParser::parse_duration(vec![String::from("AAA")]).unwrap_err(),
-            SshParserError::ExpectedUnsigned
+            SshConfigParser::parse_time(vec![]),
+            Err(SshParserError::MissingArgument)
         ));
+    }
+
+    #[test]
+    fn should_parse_multistate_command_and_list() -> Result<(), SshParserError> {
+        crate::test_log();
+        let args = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        assert_eq!(SshConfigParser::parse_multistate::<u8>(args(&["7"]))?, 7);
         assert!(matches!(
-            SshConfigParser::parse_duration(vec![]).unwrap_err(),
-            SshParserError::MissingArgument
+            SshConfigParser::parse_multistate::<u8>(args(&["seven"])),
+            Err(SshParserError::UnsupportedValue(value)) if value == "seven"
         ));
+        assert_eq!(
+            SshConfigParser::parse_string_list(args(&["a", "b"]))?,
+            vec!["a".to_string(), "b".to_string()]
+        );
+        for result in [
+            SshConfigParser::parse_multistate::<u8>(vec![]).map(|_| ()),
+            SshConfigParser::parse_string_list(vec![]).map(|_| ()),
+        ] {
+            assert!(matches!(result, Err(SshParserError::MissingArgument)));
+        }
+        Ok(())
     }
 
     #[test]
@@ -2011,16 +1861,6 @@ Host *
     }
 
     #[test]
-    fn should_parse_path() -> Result<(), SshParserError> {
-        crate::test_log();
-        assert_eq!(
-            SshConfigParser::parse_path(vec![String::from("/tmp/a.txt")], None)?,
-            PathBuf::from("/tmp/a.txt")
-        );
-        Ok(())
-    }
-
-    #[test]
     fn should_parse_path_list() -> Result<(), SshParserError> {
         crate::test_log();
         assert_eq!(
@@ -2038,15 +1878,6 @@ Host *
         crate::test_log();
         assert!(matches!(
             SshConfigParser::parse_path_list(vec![], None).unwrap_err(),
-            SshParserError::MissingArgument
-        ));
-    }
-
-    #[test]
-    fn should_fail_parsing_path() {
-        crate::test_log();
-        assert!(matches!(
-            SshConfigParser::parse_path(vec![], None).unwrap_err(),
             SshParserError::MissingArgument
         ));
     }
@@ -2317,7 +2148,7 @@ Host *
         );
         assert_eq!(
             config.query("bar").certificate_file,
-            Some(ssh_dir.join("bar-cert.pub"))
+            Some(vec![ssh_dir.join("bar-cert.pub")])
         );
         Ok(())
     }
@@ -2468,15 +2299,6 @@ Host *
     }
 
     #[test]
-    fn should_parse_duration_zero() {
-        crate::test_log();
-        assert_eq!(
-            SshConfigParser::parse_duration(vec![String::from("0")]).unwrap(),
-            Duration::from_secs(0)
-        );
-    }
-
-    #[test]
     fn should_parse_port_boundary() {
         crate::test_log();
         // Minimum valid port
@@ -2502,7 +2324,10 @@ Host *
             None,
         )
         .unwrap();
-        assert_eq!(host.params.add_keys_to_agent.unwrap(), true);
+        assert_eq!(
+            host.params.add_keys_to_agent,
+            Some(crate::AddKeysToAgent::Yes { lifetime: None })
+        );
 
         let mut host2 = Host::new(vec![], HostParams::new(&DefaultAlgorithms::empty()));
         SshConfigParser::update_host(
@@ -2512,7 +2337,10 @@ Host *
             None,
         )
         .unwrap();
-        assert_eq!(host2.params.add_keys_to_agent.unwrap(), false);
+        assert_eq!(
+            host2.params.add_keys_to_agent,
+            Some(crate::AddKeysToAgent::No)
+        );
     }
 
     #[test]
@@ -2526,7 +2354,7 @@ Host *
             None,
         )
         .unwrap();
-        assert_eq!(host.params.forward_agent.unwrap(), true);
+        assert_eq!(host.params.forward_agent, Some(crate::ForwardAgent::Yes));
     }
 
     #[test]
@@ -2623,77 +2451,336 @@ Host *
     }
 
     #[test]
-    fn should_store_unsupported_fields_when_allowed() {
+    fn should_parse_warn_weak_crypto() {
         crate::test_log();
-
-        let config = r##"
-Host test
-    PasswordAuthentication yes
-"##;
-        let mut reader = BufReader::new(config.as_bytes());
-        let config = SshConfig::default()
-            .default_algorithms(DefaultAlgorithms::empty())
-            .parse(&mut reader, ParseRule::ALLOW_UNSUPPORTED_FIELDS)
-            .unwrap();
-
+        // Regression for #69.
+        let config = parse_strict(
+            "Host test\n    WarnWeakCrypto yes\n",
+            DefaultAlgorithms::empty(),
+        )
+        .unwrap();
         let params = config.query("test");
-        assert!(
+
+        assert_eq!(params.warn_weak_crypto, Some(crate::WarnWeakCrypto::Yes));
+        assert!(params.unsupported_fields.is_empty());
+    }
+
+    #[test]
+    fn should_store_deprecated_unsupported_and_ignored_keywords_as_unsupported() {
+        crate::test_log();
+        let input = "Host test\n    Cipher blowfish\n    CompressionLevel 6\n    Protocol 2\n";
+        let config = parse_strict(input, DefaultAlgorithms::empty()).unwrap();
+        let unsupported = &config.query("test").unsupported_fields;
+        assert_eq!(
+            unsupported.get("cipher"),
+            Some(&vec![String::from("blowfish")])
+        );
+        assert_eq!(
+            unsupported.get("compressionlevel"),
+            Some(&vec![String::from("6")])
+        );
+        assert_eq!(unsupported.get("protocol"), Some(&vec![String::from("2")]));
+    }
+
+    fn parse_strict(input: &str, defaults: DefaultAlgorithms) -> SshParserResult<SshConfig> {
+        SshConfig::default()
+            .default_algorithms(defaults)
+            .parse(&mut BufReader::new(input.as_bytes()), ParseRule::STRICT)
+    }
+
+    #[test]
+    fn should_parse_every_keyword() {
+        crate::test_log();
+        let empty = HostParams::new(&DefaultAlgorithms::empty());
+        for (keyword, sample) in field::openssh::KEYWORD_SAMPLES {
+            let value = sample.unwrap_or("value");
+            let config = parse_strict(
+                &format!("Host test\n    {keyword} {value}\n"),
+                DefaultAlgorithms::empty(),
+            )
+            .unwrap_or_else(|err| panic!("keyword {keyword}: {err}"));
+            let params = config.query("test");
+            assert!(params.ignored_fields.is_empty(), "keyword {keyword}");
+            match sample {
+                Some(_) => {
+                    assert!(params.unsupported_fields.is_empty(), "keyword {keyword}");
+                    assert_ne!(params, empty, "keyword {keyword} set no value");
+                }
+                None => assert_eq!(
+                    params.unsupported_fields.get(*keyword),
+                    Some(&vec![value.to_string()]),
+                    "keyword {keyword}"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn should_serialize_and_reparse_every_option() {
+        crate::test_log();
+        let mut input = String::from("Host test\n");
+        for (keyword, sample) in field::openssh::KEYWORD_SAMPLES {
+            if let Some(sample) = sample {
+                input.push_str(&format!("    {keyword} {sample}\n"));
+            }
+        }
+        let parsed = parse_strict(&input, DefaultAlgorithms::empty()).unwrap();
+        let reparsed = parse_strict(&parsed.to_string(), DefaultAlgorithms::empty()).unwrap();
+        assert_eq!(reparsed.query("test"), parsed.query("test"));
+    }
+
+    #[test]
+    fn should_parse_every_value_kind() {
+        crate::test_log();
+        let input = r#"
+Host test
+    ForwardX11 yes
+    StrictHostKeyChecking Accept-New
+    TCPKeepAlive all
+    ForwardX11Timeout 1h30m
+    ConnectTimeout none
+    NumberOfPasswordPrompts 3
+    ControlPath "/tmp/ssh %C"
+    ProxyCommand ssh -W %h:%p bastion
+    UserKnownHostsFile ~/.ssh/known_hosts /etc/ssh/known_hosts2
+    SendEnv LANG
+    CertificateFile /tmp/first-cert.pub
+    LocalForward 8080 localhost:80
+    HostbasedAcceptedAlgorithms -ssh-rsa
+    HostbasedKeyTypes ssh-dss
+
+Host *
+    ForwardX11 no
+    ConnectTimeout 10
+    SendEnv LC_*
+    CertificateFile /tmp/second-cert.pub
+    LocalForward 9090 localhost:90
+"#;
+        let defaults = DefaultAlgorithms {
+            pubkey_accepted_algorithms: vec!["ssh-ed25519".to_string(), "ssh-rsa".to_string()],
+            ..DefaultAlgorithms::empty()
+        };
+        let params = parse_strict(input, defaults).unwrap().query("test");
+
+        assert_eq!(params.forward_x11, Some(true));
+        assert_eq!(
+            params.strict_host_key_checking,
+            Some(crate::StrictHostKeyChecking::AcceptNew)
+        );
+        assert_eq!(params.tcp_keep_alive, Some(crate::TcpKeepAlive::All));
+        assert_eq!(params.forward_x11_timeout, Some(Duration::from_secs(5400)));
+        assert_eq!(params.connect_timeout, Some(Duration::from_secs(10)));
+        assert_eq!(params.number_of_password_prompts, Some(3));
+        assert_eq!(params.control_path.as_deref(), Some("/tmp/ssh %C"));
+        assert_eq!(
+            params.proxy_command.as_deref(),
+            Some("ssh -W %h:%p bastion")
+        );
+        assert_eq!(
+            params.user_known_hosts_file,
+            Some(vec![
+                "~/.ssh/known_hosts".to_string(),
+                "/etc/ssh/known_hosts2".to_string()
+            ])
+        );
+        assert_eq!(
+            params.send_env,
+            vec!["LANG".to_string(), "LC_*".to_string()]
+        );
+        assert_eq!(
+            params.certificate_file,
+            Some(vec![
+                PathBuf::from("/tmp/first-cert.pub"),
+                PathBuf::from("/tmp/second-cert.pub")
+            ])
+        );
+        assert_eq!(
             params
-                .unsupported_fields
-                .contains_key("passwordauthentication")
+                .local_forward
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            vec!["8080 localhost:80", "9090 localhost:90"]
+        );
+        // the alias shares the option, so the first value in the block wins
+        assert_eq!(
+            params.hostbased_accepted_algorithms.algorithms(),
+            &["ssh-ed25519"]
         );
     }
 
     #[test]
-    fn should_parse_warn_weak_crypto_as_unsupported() {
+    fn should_reject_invalid_values_by_kind() {
         crate::test_log();
-        // Regression for #69.
-        let input = "Host test\n    WarnWeakCrypto yes\n";
-
-        let strict = SshConfig::default()
-            .default_algorithms(DefaultAlgorithms::empty())
-            .parse(&mut BufReader::new(input.as_bytes()), ParseRule::STRICT);
-        assert!(strict.is_ok(), "strict parsing failed: {strict:?}");
-
-        let config = SshConfig::default()
-            .default_algorithms(DefaultAlgorithms::empty())
-            .parse(
-                &mut BufReader::new(input.as_bytes()),
-                ParseRule::ALLOW_UNSUPPORTED_FIELDS,
+        type Check = fn(&SshParserError) -> bool;
+        let cases: [(&str, Check); 5] = [
+            ("ForwardX11 maybe", |e| {
+                matches!(e, SshParserError::ExpectedBoolean)
+            }),
+            (
+                "StrictHostKeyChecking sometimes",
+                |e| matches!(e, SshParserError::UnsupportedValue(v) if v == "sometimes"),
+            ),
+            ("ForwardX11Timeout 5x", |e| {
+                matches!(e, SshParserError::ExpectedTime)
+            }),
+            ("NumberOfPasswordPrompts -1", |e| {
+                matches!(e, SshParserError::ExpectedUnsigned)
+            }),
+            ("LocalForward 8080", |e| {
+                matches!(e, SshParserError::InvalidForward(_))
+            }),
+        ];
+        for (line, expected) in cases {
+            let err = parse_strict(
+                &format!("Host test\n    {line}\n"),
+                DefaultAlgorithms::empty(),
             )
-            .unwrap();
+            .expect_err(line);
+            assert!(expected(&err), "{line}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn scalar_alias_keeps_first_setting() {
+        for input in [
+            "KeepAlive no\nTCPKeepAlive yes",
+            "TCPKeepAlive no\nKeepAlive yes",
+        ] {
+            let config = parse_strict(input, DefaultAlgorithms::empty()).unwrap();
+            assert_eq!(
+                config.query("test").tcp_keep_alive,
+                Some(crate::TcpKeepAlive::No)
+            );
+        }
+        assert!(
+            parse_strict(
+                "KeepAlive no\nTCPKeepAlive invalid",
+                DefaultAlgorithms::empty()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn typed_options_reject_trailing_arguments() {
+        for line in [
+            "ForwardX11 yes trailing",
+            "TCPKeepAlive yes trailing",
+            "EscapeChar ^A trailing",
+            "RekeyLimit 1G 1h extra",
+        ] {
+            assert!(
+                parse_strict(line, DefaultAlgorithms::empty()).is_err(),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn list_options_validate_their_own_grammar() {
+        for line in [
+            "ChannelTimeout bogus",
+            "CanonicalDomains none example.com",
+            "CanonicalDomains bad..domain",
+            "CanonicalizePermittedCNAMEs bogus",
+            "PermitRemoteOpen bogus",
+            "LogVerbose none foo",
+            "RevokedHostKeys foo none",
+        ] {
+            assert!(
+                parse_strict(line, DefaultAlgorithms::empty()).is_err(),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn known_hosts_file_decodes_each_path_once() {
+        let config =
+            parse_strict(r#"UserKnownHostsFile "a b" c"#, DefaultAlgorithms::empty()).unwrap();
+        let paths = Some(vec!["a b".to_string(), "c".to_string()]);
+        assert_eq!(config.query("test").user_known_hosts_file, paths);
+        let reparsed = parse_strict(&config.to_string(), DefaultAlgorithms::empty()).unwrap();
+        assert_eq!(reparsed.query("test").user_known_hosts_file, paths);
+    }
+
+    #[test]
+    fn local_command_preserves_shell_quoting() {
+        let command = r#""/path with spaces/program""#;
+        let config = parse_strict(
+            &format!("LocalCommand {command}"),
+            DefaultAlgorithms::empty(),
+        )
+        .unwrap();
+        assert_eq!(config.query("test").local_command.as_deref(), Some(command));
+        assert!(config.to_string().contains(command));
+    }
+
+    #[test]
+    fn send_env_removes_prior_matching_entries() {
+        let config = parse_strict(
+            "SendEnv LANG LC_TIME\nHost test\nSendEnv -L* OTHER LANG\nHost other\nSendEnv EXTRA",
+            DefaultAlgorithms::empty(),
+        )
+        .unwrap();
+        assert_eq!(config.query("test").send_env, ["OTHER", "LANG"]);
+        assert_eq!(config.query("other").send_env, ["LANG", "LC_TIME", "EXTRA"]);
+        let reparsed = parse_strict(&config.to_string(), DefaultAlgorithms::empty()).unwrap();
+        assert_eq!(reparsed.query("test").send_env, ["OTHER", "LANG"]);
+    }
+
+    #[test]
+    fn integer_options_enforce_openssh_range() {
+        assert!(
+            parse_strict(
+                "NumberOfPasswordPrompts 2147483648",
+                DefaultAlgorithms::empty()
+            )
+            .is_err()
+        );
         assert_eq!(
-            config
-                .query("test")
-                .unsupported_fields
-                .get("warnweakcrypto"),
-            Some(&vec![String::from("yes")])
+            parse_strict(
+                "NumberOfPasswordPrompts 2147483647",
+                DefaultAlgorithms::empty()
+            )
+            .unwrap()
+            .query("test")
+            .number_of_password_prompts,
+            Some(2147483647)
         );
     }
 
     #[test]
     fn should_apply_aliases_to_canonical_fields() {
         crate::test_log();
-        let input = "Host test\n    KeepAlive no\n    IdentityFile2 /tmp/alias_key\n    DSAAuthentication no\n";
+        let input = "Host test\n    KeepAlive no\n    IdentityFile2 /tmp/alias_key\n    DSAAuthentication no\n    PubkeyAcceptedKeyTypes ssh-ed25519\n";
         let config = SshConfig::default()
             .default_algorithms(DefaultAlgorithms::empty())
             .parse(&mut BufReader::new(input.as_bytes()), ParseRule::STRICT)
             .unwrap();
 
         let params = config.query("test");
-        assert_eq!(params.tcp_keep_alive, Some(false));
+        assert_eq!(params.tcp_keep_alive, Some(crate::TcpKeepAlive::No));
         assert_eq!(
             params.identity_file,
             Some(vec![PathBuf::from("/tmp/alias_key")])
         );
-        assert_eq!(params.pubkey_authentication, Some(false));
+        assert_eq!(
+            params.pubkey_authentication,
+            Some(crate::PubkeyAuthentication::No)
+        );
+        assert_eq!(
+            params.pubkey_accepted_algorithms.algorithms(),
+            &["ssh-ed25519"]
+        );
     }
 
     #[test]
     fn should_tokenize_line_with_equals_separator() {
         crate::test_log();
         let (field, args) = SshConfigParser::tokenize_line("HostName=example.com").unwrap();
-        assert_eq!(field, Field::HostName);
+        assert_eq!(field, Field::Hostname);
         assert_eq!(args, vec!["example.com".to_string()]);
     }
 
@@ -2722,28 +2809,28 @@ Host test
         // Test escaped double quote: \" -> "
         let (field, args) =
             SshConfigParser::tokenize_line(r#"HostName "gateway\"server""#).unwrap();
-        assert_eq!(field, Field::HostName);
+        assert_eq!(field, Field::Hostname);
         assert_eq!(args, vec![r#"gateway"server"#.to_string()]);
 
         // Test escaped backslash: \\ -> \
         let (field, args) = SshConfigParser::tokenize_line(r#"HostName "path\\to\\host""#).unwrap();
-        assert_eq!(field, Field::HostName);
+        assert_eq!(field, Field::Hostname);
         assert_eq!(args, vec![r#"path\to\host"#.to_string()]);
 
         // Test escaped single quote: \' -> '
         let (field, args) = SshConfigParser::tokenize_line(r#"HostName "it\'s a test""#).unwrap();
-        assert_eq!(field, Field::HostName);
+        assert_eq!(field, Field::Hostname);
         assert_eq!(args, vec!["it's a test".to_string()]);
 
         // Test multiple escape sequences combined
         let (field, args) =
             SshConfigParser::tokenize_line(r#"HostName "say \"hello\" and \\go""#).unwrap();
-        assert_eq!(field, Field::HostName);
+        assert_eq!(field, Field::Hostname);
         assert_eq!(args, vec![r#"say "hello" and \go"#.to_string()]);
 
         // Test unrecognized escape sequence (backslash preserved)
         let (field, args) = SshConfigParser::tokenize_line(r#"HostName "test\nvalue""#).unwrap();
-        assert_eq!(field, Field::HostName);
+        assert_eq!(field, Field::Hostname);
         assert_eq!(args, vec![r#"test\nvalue"#.to_string()]);
     }
 
@@ -2961,7 +3048,7 @@ Ciphers     +a-manella,blowfish
 
 Host 192.168.*.*    172.26.*.*      !192.168.1.30
     User    omar
-    # ForwardX11 is actually not supported; I just want to see that it wont' fail parsing
+    # ForwardX11 is parsed into HostParams::forward_x11
     ForwardX11    yes
     BindAddress     10.8.0.10
     BindInterface   tun0
@@ -3076,7 +3163,10 @@ Host *
             default_params.server_alive_interval.unwrap(),
             Duration::from_secs(40) // first read
         );
-        assert_eq!(default_params.tcp_keep_alive.unwrap(), true);
+        assert_eq!(
+            default_params.tcp_keep_alive,
+            Some(crate::TcpKeepAlive::Yes)
+        );
         assert_eq!(default_params.ciphers.algorithms().is_empty(), true);
         assert_eq!(
             default_params.ignore_unknown.as_deref().unwrap(),
@@ -3096,7 +3186,7 @@ Host *
             glob_params.server_alive_interval.unwrap(),
             Duration::from_secs(40) // first read
         );
-        assert_eq!(glob_params.tcp_keep_alive.unwrap(), true);
+        assert_eq!(glob_params.tcp_keep_alive, Some(crate::TcpKeepAlive::Yes));
         assert_eq!(glob_params.ciphers.algorithms().is_empty(), true);
 
         // verify tostapane
@@ -3109,7 +3199,10 @@ Host *
             tostapane_params.server_alive_interval.unwrap(),
             Duration::from_secs(40) // first read
         );
-        assert_eq!(tostapane_params.tcp_keep_alive.unwrap(), true);
+        assert_eq!(
+            tostapane_params.tcp_keep_alive,
+            Some(crate::TcpKeepAlive::Yes)
+        );
         // verify ciphers
         assert_eq!(
             tostapane_params.ciphers.algorithms(),
@@ -3136,7 +3229,10 @@ Host *
             microwave_params.port.unwrap(),
             345 // updated in inc4
         );
-        assert_eq!(microwave_params.tcp_keep_alive.unwrap(), true);
+        assert_eq!(
+            microwave_params.tcp_keep_alive,
+            Some(crate::TcpKeepAlive::Yes)
+        );
         assert_eq!(microwave_params.ciphers.algorithms().is_empty(), true);
         assert_eq!(microwave_params.user.as_deref().unwrap(), "mario-rossi");
         assert_eq!(
@@ -3145,7 +3241,7 @@ Host *
         );
         assert_eq!(
             microwave_params.remote_forward,
-            vec![RemoteForward::new(RemoteForwardListen::Port(88), None)]
+            vec![RemoteForward::new(ForwardListen::Port(88), None)]
         );
         assert_eq!(microwave_params.compression.unwrap(), true);
 
@@ -3159,7 +3255,7 @@ Host *
             fridge_params.server_alive_interval.unwrap(),
             Duration::from_secs(40)
         ); // default
-        assert_eq!(fridge_params.tcp_keep_alive.unwrap(), true);
+        assert_eq!(fridge_params.tcp_keep_alive, Some(crate::TcpKeepAlive::Yes));
         assert_eq!(fridge_params.ciphers.algorithms().is_empty(), true);
         assert_eq!(fridge_params.user.as_deref().unwrap(), "luigi-verdi");
         assert_eq!(fridge_params.host_name.as_deref().unwrap(), "192.168.24.34");

@@ -8,8 +8,9 @@ build args="":
 release args="":
   cargo build --all-targets --release {{ args }}
 
+# Regenerate the default algorithms and the recognised options from OpenSSH source.
 [group('build')]
-reload_ssh_algos:
+generate_openssh_sources:
   cargo build --features reload-ssh-algo
 
 # Remove Cargo build artifacts.

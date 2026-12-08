@@ -14,8 +14,9 @@
 //!
 //! Once the configuration has been parsed you can use the [`SshConfig::query`]
 //! method to query configuration for a certain host, based on the configured patterns.
-//! Even if many attributes are not exposed, since not supported, there is anyway a validation of the configuration,
-//! so invalid configuration will result in a parsing error.
+//! Supported host settings have typed fields on [`HostParams`]. Deprecated, ignored, and unsupported
+//! keywords retain their arguments in [`HostParams::unsupported_fields`]. `Host` and `Include`
+//! control parsing. Strict parsing rejects `Match` and unknown keywords by default.
 //!
 //! The reference used for the configuration file and how parameters are resolved is the OpenSSH one,
 //! is described at <http://man.openbsd.org/OpenBSD-current/man5/ssh_config.5>.
@@ -25,16 +26,16 @@
 //! First of you need to add **ssh2-config** to your project dependencies:
 //!
 //! ```toml
-//! ssh2-config = "0.9"
+//! ssh2-config = "0.10"
 //! ```
 //!
 //! ## Feature flags
 //!
-//! | name              | description                                               | default |
-//! | ----------------- | --------------------------------------------------------- | ------- |
-//! | `default`         | Enable the default feature set, which is currently empty. | ✔       |
-//! | `nolog`           | Disable logging at compile time.                          |         |
-//! | `reload-ssh-algo` | Regenerate default algorithms from OpenSSH source.        |         |
+//! | name              | description                                                   | default |
+//! | ----------------- | ------------------------------------------------------------- | ------- |
+//! | `default`         | Enable the default feature set, which is currently empty.     | ✔       |
+//! | `nolog`           | Disable logging at compile time.                              |         |
+//! | `reload-ssh-algo` | Regenerate default algorithms and known options from OpenSSH. |         |
 //!
 //! ## Example
 //!
@@ -130,7 +131,6 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::path::PathBuf;
-use std::time::Duration;
 // -- modules
 mod default_algorithms;
 mod host;
@@ -146,7 +146,11 @@ use self::host::clauses_intersect;
 pub use self::host::{Host, HostClause};
 #[doc(inline)]
 pub use self::params::{
-    Algorithms, HostParams, RemoteForward, RemoteForwardDestination, RemoteForwardListen,
+    AddKeysToAgent, AddressFamily, Algorithms, CanonicalizeHostname, ControlMaster, ControlPersist,
+    EscapeChar, FingerprintHash, ForwardAgent, ForwardDestination, ForwardListen, HostParams,
+    IpQos, LocalForward, LogFacility, LogLevel, ObscureKeystrokeTiming, PubkeyAuthentication,
+    RekeyLimit, RemoteForward, RequestTty, SessionType, SetEnv, StreamLocalBindMask,
+    StrictHostKeyChecking, TcpKeepAlive, Tunnel, TunnelDevice, TunnelId, WarnWeakCrypto, YesNoAsk,
 };
 pub use self::parser::{ParseRule, SshParserError, SshParserResult};
 
@@ -495,12 +499,50 @@ mod tests {
     }
 
     #[test]
+    fn quoted_arguments_roundtrip() {
+        for directive in [
+            r#"ForwardAgent "/tmp/auth#1""#,
+            r#"SetEnv FOO="a#b" BAR="a\"b""#,
+            r#"ControlPath "=test""#,
+            r#"ControlPath """#,
+            r#"EscapeChar "=""#,
+            r#"EscapeChar "\\""#,
+            r#"LocalForward "/tmp/local#1" "/tmp/server#2""#,
+            r#"IgnoreUnknown "=future,option#1""#,
+            r#"Protocol "a b" "c#d""#,
+            "IgnoreUnknown FutureOption\nFutureOption \"a b\" \"c#d\"",
+        ] {
+            let config = SshConfig::default()
+                .parse(&mut directive.as_bytes(), ParseRule::STRICT)
+                .expect("valid directive");
+            let serialized = config.to_string();
+            let reparsed = SshConfig::default()
+                .parse(&mut serialized.as_bytes(), ParseRule::STRICT)
+                .unwrap_or_else(|err| panic!("could not reparse {serialized:?}: {err}"));
+            assert_eq!(config.query("test"), reparsed.query("test"), "{directive}");
+        }
+    }
+
+    #[test]
+    fn keyword_case_folding_is_ascii_only() {
+        let config = SshConfig::default()
+            .parse(&mut "kEePaLiVe yes".as_bytes(), ParseRule::STRICT)
+            .unwrap();
+        assert_eq!(config.query("test").tcp_keep_alive, Some(TcpKeepAlive::Yes));
+
+        assert!(matches!(
+            SshConfig::default().parse(&mut "KeepAlive yes".as_bytes(), ParseRule::STRICT),
+            Err(SshParserError::UnknownField(name, _)) if name == "KeepAlive"
+        ));
+    }
+
+    #[test]
     fn roundtrip() {
         test_log();
 
         // Root host
         let mut default_host_params = HostParams::new(&DefaultAlgorithms::default());
-        default_host_params.add_keys_to_agent = Some(true);
+        default_host_params.add_keys_to_agent = Some(AddKeysToAgent::Yes { lifetime: None });
         let root_host_config = Host::new(
             vec![HostClause::new(String::from("*"), false)],
             default_host_params,

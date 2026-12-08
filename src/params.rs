@@ -3,115 +3,45 @@
 //! Ssh config params for host rule
 
 mod algos;
-mod remote_forward;
-
-use std::collections::HashMap;
+mod forward;
+mod host_params;
+mod values;
 
 pub use self::algos::Algorithms;
 pub(crate) use self::algos::AlgorithmsRule;
-pub use self::remote_forward::{RemoteForward, RemoteForwardDestination, RemoteForwardListen};
-use super::{Duration, PathBuf};
-use crate::DefaultAlgorithms;
+pub use self::forward::{ForwardDestination, ForwardListen, LocalForward, RemoteForward};
+pub use self::host_params::*;
+pub use self::values::{
+    AddKeysToAgent, ControlPersist, EscapeChar, FingerprintHash, ForwardAgent, IpQos, LogFacility,
+    LogLevel, ObscureKeystrokeTiming, RekeyLimit, SetEnv, StreamLocalBindMask, TunnelDevice,
+    TunnelId,
+};
 
-/// Describes the ssh configuration.
-/// Configuration is described in this document: <http://man.openbsd.org/OpenBSD-current/man5/ssh_config.5>
-/// Only arguments supported by libssh2 are implemented
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostParams {
-    /// Specifies whether keys should be automatically added to a running ssh-agent(1)
-    pub add_keys_to_agent: Option<bool>,
-    /// Specifies to use the specified address on the local machine as the source address of the connection
-    pub bind_address: Option<String>,
-    /// Use the specified address on the local machine as the source address of the connection
-    pub bind_interface: Option<String>,
-    /// Specifies which algorithms are allowed for signing of certificates by certificate authorities
-    pub ca_signature_algorithms: Algorithms,
-    /// Specifies a file from which the user's certificate is read
-    pub certificate_file: Option<PathBuf>,
-    /// Specifies the ciphers allowed for protocol version 2 in order of preference
-    pub ciphers: Algorithms,
-    /// Specifies whether to use compression
-    pub compression: Option<bool>,
-    /// Specifies the number of attempts to make before exiting
-    pub connection_attempts: Option<usize>,
-    /// Specifies the timeout used when connecting to the SSH server
-    pub connect_timeout: Option<Duration>,
-    /// Specifies whether the connection to the authentication agent (if any) will be forwarded to the remote machine
-    pub forward_agent: Option<bool>,
-    /// Specifies the host key signature algorithms that the client wants to use in order of preference
-    pub host_key_algorithms: Algorithms,
-    /// Specifies the real host name to log into
-    pub host_name: Option<String>,
-    /// Specifies the path of the identity file to be used when authenticating.
-    /// More than one file can be specified.
-    /// If more than one file is specified, they will be read in order.
-    /// There may be multiple lines of this directive; in case subsequent lines will be appended to the previous ones.
-    pub identity_file: Option<Vec<PathBuf>>,
-    /// Specifies a pattern-list of unknown options to be ignored if they are encountered in configuration parsing
-    pub ignore_unknown: Option<Vec<String>>,
-    /// Specifies the available KEX (Key Exchange) algorithms
-    pub kex_algorithms: Algorithms,
-    /// Specifies the MAC (message authentication code) algorithms in order of preference
-    pub mac: Algorithms,
-    /// Specifies the port number to connect on the remote host.
-    pub port: Option<u16>,
-    /// Specifies one or more jump proxies as either \[user@\]host\[:port\] or an ssh URI
-    pub proxy_jump: Option<Vec<String>>,
-    /// Specifies the signature algorithms that will be used for public key authentication
-    pub pubkey_accepted_algorithms: Algorithms,
-    /// Specifies whether to try public key authentication using SSH keys
-    pub pubkey_authentication: Option<bool>,
-    /// Specifies remote forwarding listeners and their optional destinations.
-    pub remote_forward: Vec<RemoteForward>,
-    /// Sets a timeout interval in seconds after which if no data has been received from the server, keep alive will be sent
-    pub server_alive_interval: Option<Duration>,
-    /// Specifies whether to send TCP keepalives to the other side
-    pub tcp_keep_alive: Option<bool>,
-    #[cfg(target_os = "macos")]
-    /// specifies whether the system should search for passphrases in the user's keychain when attempting to use a particular key
-    pub use_keychain: Option<bool>,
-    /// Specifies the user to log in as.
-    pub user: Option<String>,
-    /// fields that the parser wasn't able to parse
-    pub ignored_fields: HashMap<String, Vec<String>>,
-    /// fields that the parser was able to parse but ignored
-    pub unsupported_fields: HashMap<String, Vec<String>>,
+/// Quote an argument when the tokenizer could split, change, or discard it.
+pub(crate) fn quote(text: &str) -> String {
+    if text.is_empty()
+        || text.starts_with('=')
+        || text.contains(char::is_whitespace)
+        || text.contains(['"', '#', '\\'])
+    {
+        format!(
+            "\"{text}\"",
+            text = text.replace('\\', "\\\\").replace('"', "\\\"")
+        )
+    } else {
+        text.to_string()
+    }
 }
 
 impl HostParams {
-    /// Create a new [`HostParams`] object with the [`DefaultAlgorithms`]
-    pub fn new(default_algorithms: &DefaultAlgorithms) -> Self {
-        Self {
-            add_keys_to_agent: None,
-            bind_address: None,
-            bind_interface: None,
-            ca_signature_algorithms: Algorithms::new(&default_algorithms.ca_signature_algorithms),
-            certificate_file: None,
-            ciphers: Algorithms::new(&default_algorithms.ciphers),
-            compression: None,
-            connection_attempts: None,
-            connect_timeout: None,
-            forward_agent: None,
-            host_key_algorithms: Algorithms::new(&default_algorithms.host_key_algorithms),
-            host_name: None,
-            identity_file: None,
-            ignore_unknown: None,
-            kex_algorithms: Algorithms::new(&default_algorithms.kex_algorithms),
-            mac: Algorithms::new(&default_algorithms.mac),
-            port: None,
-            proxy_jump: None,
-            pubkey_accepted_algorithms: Algorithms::new(
-                &default_algorithms.pubkey_accepted_algorithms,
-            ),
-            pubkey_authentication: None,
-            remote_forward: Vec::new(),
-            server_alive_interval: None,
-            tcp_keep_alive: None,
-            #[cfg(target_os = "macos")]
-            use_keychain: None,
-            user: None,
-            ignored_fields: HashMap::new(),
-            unsupported_fields: HashMap::new(),
+    pub(crate) fn apply_send_env(&mut self, entries: &[String]) {
+        for entry in entries {
+            if let Some(pattern) = entry.strip_prefix('-') {
+                let pattern = wildmatch::WildMatch::new(pattern);
+                self.send_env.retain(|name| !pattern.matches(name));
+            } else {
+                self.send_env.push(entry.clone());
+            }
         }
     }
 
@@ -122,80 +52,6 @@ impl HostParams {
             .map(|x| x.iter().any(|x| x.as_str() == param))
             .unwrap_or(false)
     }
-
-    /// Given a [`HostParams`] object `b`, it will overwrite all the params from `self` only if they are [`None`]
-    pub fn overwrite_if_none(&mut self, b: &Self) {
-        self.add_keys_to_agent = self.add_keys_to_agent.or(b.add_keys_to_agent);
-        self.bind_address = self.bind_address.clone().or_else(|| b.bind_address.clone());
-        self.bind_interface = self
-            .bind_interface
-            .clone()
-            .or_else(|| b.bind_interface.clone());
-        self.certificate_file = self
-            .certificate_file
-            .clone()
-            .or_else(|| b.certificate_file.clone());
-        self.compression = self.compression.or(b.compression);
-        self.connection_attempts = self.connection_attempts.or(b.connection_attempts);
-        self.connect_timeout = self.connect_timeout.or(b.connect_timeout);
-        self.forward_agent = self.forward_agent.or(b.forward_agent);
-        self.host_name = self.host_name.clone().or_else(|| b.host_name.clone());
-        // IdentityFile accumulates across Host blocks (unlike other directives)
-        match (&mut self.identity_file, &b.identity_file) {
-            (Some(existing), Some(other)) => existing.extend(other.clone()),
-            (None, Some(other)) => self.identity_file = Some(other.clone()),
-            _ => {}
-        }
-        self.ignore_unknown = self
-            .ignore_unknown
-            .clone()
-            .or_else(|| b.ignore_unknown.clone());
-        self.port = self.port.or(b.port);
-        self.proxy_jump = self.proxy_jump.clone().or_else(|| b.proxy_jump.clone());
-        self.pubkey_authentication = self.pubkey_authentication.or(b.pubkey_authentication);
-        self.remote_forward.extend_from_slice(&b.remote_forward);
-        self.server_alive_interval = self.server_alive_interval.or(b.server_alive_interval);
-        #[cfg(target_os = "macos")]
-        {
-            self.use_keychain = self.use_keychain.or(b.use_keychain);
-        }
-        self.tcp_keep_alive = self.tcp_keep_alive.or(b.tcp_keep_alive);
-        self.user = self.user.clone().or_else(|| b.user.clone());
-        for (ignored_field, args) in &b.ignored_fields {
-            if !self.ignored_fields.contains_key(ignored_field) {
-                self.ignored_fields
-                    .insert(ignored_field.to_owned(), args.to_owned());
-            }
-        }
-        for (unsupported_field, args) in &b.unsupported_fields {
-            if !self.unsupported_fields.contains_key(unsupported_field) {
-                self.unsupported_fields
-                    .insert(unsupported_field.to_owned(), args.to_owned());
-            }
-        }
-
-        // merge algos if default and b is not default
-        if self.ca_signature_algorithms.is_default() && !b.ca_signature_algorithms.is_default() {
-            self.ca_signature_algorithms = b.ca_signature_algorithms.clone();
-        }
-        if self.ciphers.is_default() && !b.ciphers.is_default() {
-            self.ciphers = b.ciphers.clone();
-        }
-        if self.host_key_algorithms.is_default() && !b.host_key_algorithms.is_default() {
-            self.host_key_algorithms = b.host_key_algorithms.clone();
-        }
-        if self.kex_algorithms.is_default() && !b.kex_algorithms.is_default() {
-            self.kex_algorithms = b.kex_algorithms.clone();
-        }
-        if self.mac.is_default() && !b.mac.is_default() {
-            self.mac = b.mac.clone();
-        }
-        if self.pubkey_accepted_algorithms.is_default()
-            && !b.pubkey_accepted_algorithms.is_default()
-        {
-            self.pubkey_accepted_algorithms = b.pubkey_accepted_algorithms.clone();
-        }
-    }
 }
 
 #[cfg(test)]
@@ -203,23 +59,25 @@ mod tests {
 
     use std::path::PathBuf;
     use std::str::FromStr;
+    use std::time::Duration;
 
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::DefaultAlgorithms;
     use crate::params::algos::AlgorithmsRule;
 
     #[test]
     fn should_model_remote_forward_endpoints() {
-        let port = RemoteForward::new(RemoteForwardListen::Port(8080), None);
+        let port = RemoteForward::new(ForwardListen::Port(8080), None);
         assert_eq!(port.to_string(), "8080");
 
         let host = RemoteForward::new(
-            RemoteForwardListen::Host {
+            ForwardListen::Host {
                 host: "localhost".to_string(),
                 port: 8080,
             },
-            Some(RemoteForwardDestination::Host {
+            Some(ForwardDestination::Host {
                 host: "127.0.0.1".to_string(),
                 port: 80,
             }),
@@ -227,15 +85,15 @@ mod tests {
         assert_eq!(host.to_string(), "localhost:8080 127.0.0.1:80");
 
         let socket = RemoteForward::new(
-            RemoteForwardListen::UnixSocket(PathBuf::from("/tmp/remote socket")),
-            Some(RemoteForwardDestination::UnixSocket(PathBuf::from(
+            ForwardListen::UnixSocket(PathBuf::from("/tmp/remote socket")),
+            Some(ForwardDestination::UnixSocket(PathBuf::from(
                 "/tmp/local.sock",
             ))),
         );
         assert_eq!(socket.to_string(), "\"/tmp/remote socket\" /tmp/local.sock");
 
         let ipv6 = RemoteForward::new(
-            RemoteForwardListen::Host {
+            ForwardListen::Host {
                 host: "::1".to_string(),
                 port: 8080,
             },
@@ -337,23 +195,25 @@ mod tests {
         let mut params = HostParams::new(&DefaultAlgorithms::empty());
 
         let mut b = HostParams::new(&DefaultAlgorithms::empty());
-        b.add_keys_to_agent = Some(true);
+        b.add_keys_to_agent = Some(AddKeysToAgent::Yes { lifetime: None });
         b.bind_address = Some(String::from("addr"));
         b.bind_interface = Some(String::from("iface"));
-        b.certificate_file = Some(std::path::PathBuf::from("/cert"));
+        b.certificate_file = Some(vec![std::path::PathBuf::from("/cert")]);
         b.compression = Some(true);
         b.connection_attempts = Some(5);
         b.connect_timeout = Some(Duration::from_secs(30));
-        b.forward_agent = Some(true);
+        b.forward_agent = Some(ForwardAgent::Yes);
+        b.forward_x11 = Some(true);
         b.host_name = Some(String::from("host"));
         b.identity_file = Some(vec![std::path::PathBuf::from("/id")]);
         b.ignore_unknown = Some(vec!["field".to_string()]);
         b.port = Some(22);
         b.proxy_jump = Some(vec!["proxy".to_string()]);
-        b.pubkey_authentication = Some(true);
-        b.remote_forward = vec![RemoteForward::new(RemoteForwardListen::Port(8080), None)];
+        b.pubkey_authentication = Some(PubkeyAuthentication::No);
+        b.remote_forward = vec![RemoteForward::new(ForwardListen::Port(8080), None)];
+        b.send_env = vec!["B".to_string()];
         b.server_alive_interval = Some(Duration::from_secs(60));
-        b.tcp_keep_alive = Some(true);
+        b.tcp_keep_alive = Some(TcpKeepAlive::No);
         #[cfg(target_os = "macos")]
         {
             b.use_keychain = Some(true);
@@ -364,19 +224,24 @@ mod tests {
         b.unsupported_fields
             .insert("unsupported".to_string(), vec!["val".to_string()]);
 
+        params.send_env = vec!["A".to_string()];
         params.overwrite_if_none(&b);
 
-        assert_eq!(params.add_keys_to_agent, Some(true));
+        assert_eq!(
+            params.add_keys_to_agent,
+            Some(AddKeysToAgent::Yes { lifetime: None })
+        );
         assert_eq!(params.bind_address, Some(String::from("addr")));
         assert_eq!(params.bind_interface, Some(String::from("iface")));
         assert_eq!(
             params.certificate_file,
-            Some(std::path::PathBuf::from("/cert"))
+            Some(vec![std::path::PathBuf::from("/cert")])
         );
         assert_eq!(params.compression, Some(true));
         assert_eq!(params.connection_attempts, Some(5));
         assert_eq!(params.connect_timeout, Some(Duration::from_secs(30)));
-        assert_eq!(params.forward_agent, Some(true));
+        assert_eq!(params.forward_agent, Some(ForwardAgent::Yes));
+        assert_eq!(params.forward_x11, Some(true));
         assert_eq!(params.host_name, Some(String::from("host")));
         assert_eq!(
             params.identity_file,
@@ -385,13 +250,14 @@ mod tests {
         assert_eq!(params.ignore_unknown, Some(vec!["field".to_string()]));
         assert_eq!(params.port, Some(22));
         assert_eq!(params.proxy_jump, Some(vec!["proxy".to_string()]));
-        assert_eq!(params.pubkey_authentication, Some(true));
+        assert_eq!(params.pubkey_authentication, Some(PubkeyAuthentication::No));
         assert_eq!(
             params.remote_forward,
-            vec![RemoteForward::new(RemoteForwardListen::Port(8080), None,)]
+            vec![RemoteForward::new(ForwardListen::Port(8080), None,)]
         );
         assert_eq!(params.server_alive_interval, Some(Duration::from_secs(60)));
-        assert_eq!(params.tcp_keep_alive, Some(true));
+        assert_eq!(params.tcp_keep_alive, Some(TcpKeepAlive::No));
+        assert_eq!(params.send_env, vec!["A".to_string(), "B".to_string()]);
         #[cfg(target_os = "macos")]
         assert_eq!(params.use_keychain, Some(true));
         assert_eq!(params.user, Some(String::from("user")));
@@ -402,7 +268,7 @@ mod tests {
     #[test]
     fn test_overwrite_if_none_does_not_overwrite_existing() {
         let mut params = HostParams::new(&DefaultAlgorithms::empty());
-        params.add_keys_to_agent = Some(false);
+        params.add_keys_to_agent = Some(AddKeysToAgent::No);
         params.bind_address = Some(String::from("original"));
         params.compression = Some(false);
         params.port = Some(2222);
@@ -415,7 +281,7 @@ mod tests {
             .insert("existing_unsup".to_string(), vec!["val1".to_string()]);
 
         let mut b = HostParams::new(&DefaultAlgorithms::empty());
-        b.add_keys_to_agent = Some(true);
+        b.add_keys_to_agent = Some(AddKeysToAgent::Ask);
         b.bind_address = Some(String::from("new"));
         b.compression = Some(true);
         b.port = Some(22);
@@ -428,7 +294,7 @@ mod tests {
         params.overwrite_if_none(&b);
 
         // Should keep original values
-        assert_eq!(params.add_keys_to_agent, Some(false));
+        assert_eq!(params.add_keys_to_agent, Some(AddKeysToAgent::No));
         assert_eq!(params.bind_address, Some(String::from("original")));
         assert_eq!(params.compression, Some(false));
         assert_eq!(params.port, Some(2222));
@@ -446,10 +312,10 @@ mod tests {
     #[test]
     fn should_accumulate_remote_forwards_when_merging() {
         let mut params = HostParams::new(&DefaultAlgorithms::empty());
-        params.remote_forward = vec![RemoteForward::new(RemoteForwardListen::Port(8080), None)];
+        params.remote_forward = vec![RemoteForward::new(ForwardListen::Port(8080), None)];
         let mut other = HostParams::new(&DefaultAlgorithms::empty());
         other.remote_forward = vec![RemoteForward::new(
-            RemoteForwardListen::UnixSocket(PathBuf::from("/tmp/remote.sock")),
+            ForwardListen::UnixSocket(PathBuf::from("/tmp/remote.sock")),
             None,
         )];
 
@@ -458,9 +324,9 @@ mod tests {
         assert_eq!(
             params.remote_forward,
             vec![
-                RemoteForward::new(RemoteForwardListen::Port(8080), None),
+                RemoteForward::new(ForwardListen::Port(8080), None),
                 RemoteForward::new(
-                    RemoteForwardListen::UnixSocket(PathBuf::from("/tmp/remote.sock")),
+                    ForwardListen::UnixSocket(PathBuf::from("/tmp/remote.sock")),
                     None,
                 ),
             ]

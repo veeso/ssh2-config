@@ -1,4 +1,4 @@
-//! Typed values for remote forwarding directives.
+//! Typed values for forwarding directives.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 /// # Examples
 ///
 /// ```rust
-/// use ssh2_config::{RemoteForward, RemoteForwardDestination, RemoteForwardListen};
+/// use ssh2_config::{RemoteForward, ForwardDestination, ForwardListen};
 ///
 /// let forward = RemoteForward::new(
-///     RemoteForwardListen::Port(8080),
-///     Some(RemoteForwardDestination::Host {
+///     ForwardListen::Port(8080),
+///     Some(ForwardDestination::Host {
 ///         host: "localhost".to_string(),
 ///         port: 80,
 ///     }),
@@ -25,14 +25,14 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteForward {
     /// Listening endpoint on the remote machine.
-    pub listen: RemoteForwardListen,
+    pub listen: ForwardListen,
     /// Optional destination on the local machine.
-    pub destination: Option<RemoteForwardDestination>,
+    pub destination: Option<ForwardDestination>,
 }
 
 impl RemoteForward {
     /// Creates a remote forwarding specification.
-    pub fn new(listen: RemoteForwardListen, destination: Option<RemoteForwardDestination>) -> Self {
+    pub fn new(listen: ForwardListen, destination: Option<ForwardDestination>) -> Self {
         Self {
             listen,
             destination,
@@ -50,9 +50,57 @@ impl fmt::Display for RemoteForward {
     }
 }
 
-/// Describes the listening endpoint of a remote forwarding directive.
+/// Describes a complete `LocalForward` directive.
+///
+/// # Examples
+///
+/// ```rust
+/// use ssh2_config::{ForwardDestination, ForwardListen, LocalForward};
+///
+/// let forward = LocalForward::new(
+///     ForwardListen::Port(8080),
+///     ForwardDestination::Host {
+///         host: "localhost".to_string(),
+///         port: 80,
+///     },
+/// );
+///
+/// assert_eq!(forward.to_string(), "8080 localhost:80");
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoteForwardListen {
+pub struct LocalForward {
+    /// Listening endpoint on the local machine.
+    pub listen: ForwardListen,
+    /// Destination reached from the remote machine.
+    pub destination: ForwardDestination,
+}
+
+impl LocalForward {
+    /// Creates a local forwarding specification.
+    pub fn new(listen: ForwardListen, destination: ForwardDestination) -> Self {
+        Self {
+            listen,
+            destination,
+        }
+    }
+}
+
+impl fmt::Display for LocalForward {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{listen} {destination}",
+            listen = self.listen,
+            destination = self.destination
+        )
+    }
+}
+
+/// Describes the listening endpoint of a forwarding directive.
+///
+/// Used by `RemoteForward`, `LocalForward`, and `DynamicForward`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForwardListen {
     /// Listen on a port using the server's default bind address.
     Port(u16),
     /// Listen on a host and port.
@@ -66,7 +114,7 @@ pub enum RemoteForwardListen {
     UnixSocket(PathBuf),
 }
 
-impl fmt::Display for RemoteForwardListen {
+impl fmt::Display for ForwardListen {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Port(port) => write!(f, "{port}"),
@@ -76,9 +124,11 @@ impl fmt::Display for RemoteForwardListen {
     }
 }
 
-/// Describes the destination endpoint of a remote forwarding directive.
+/// Describes the destination endpoint of a forwarding directive.
+///
+/// Used by `RemoteForward` and `LocalForward`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RemoteForwardDestination {
+pub enum ForwardDestination {
     /// Connect to a host and port.
     Host {
         /// Destination host or address.
@@ -90,7 +140,7 @@ pub enum RemoteForwardDestination {
     UnixSocket(PathBuf),
 }
 
-impl fmt::Display for RemoteForwardDestination {
+impl fmt::Display for ForwardDestination {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Host { host, port } => write_host_port(f, host, *port),
@@ -108,14 +158,5 @@ fn write_host_port(f: &mut fmt::Formatter<'_>, host: &str, port: u16) -> fmt::Re
 }
 
 fn write_socket_path(f: &mut fmt::Formatter<'_>, path: &Path) -> fmt::Result {
-    let path = path.display().to_string();
-    if path.chars().any(char::is_whitespace) {
-        write!(
-            f,
-            "\"{path}\"",
-            path = path.replace('\\', "\\\\").replace('"', "\\\"")
-        )
-    } else {
-        write!(f, "{path}")
-    }
+    f.write_str(&super::quote(&path.to_string_lossy()))
 }

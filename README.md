@@ -17,7 +17,7 @@
     - [Exposed attributes](#exposed-attributes)
     - [Missing features](#missing-features)
   - [Get started](#get-started)
-    - [Reading unsupported fields](#reading-unsupported-fields)
+    - [Options OpenSSH ignores](#options-openssh-ignores)
   - [How host parameters are resolved](#how-host-parameters-are-resolved)
     - [Resolvers examples](#resolvers-examples)
   - [Configuring default algorithms](#configuring-default-algorithms)
@@ -42,16 +42,20 @@ the host, port and username.
 Once the configuration has been parsed you can use the `query(&str)` method to query configuration for a certain host,
 based on the configured patterns.
 
-Even if many attributes are not exposed, since not supported, there is anyway a validation of the configuration, so
-invalid configuration will result in a parsing error.
-
 ### Exposed attributes
+
+`HostParams` has typed fields for supported host settings, including `host_name`, `forward_x11`,
+`strict_host_key_checking`, and `local_forward`. The generator derives the fields from the tracked OpenSSH release's
+`readconf.c`. Deprecated, ignored, and unsupported keywords retain their arguments in `unsupported_fields`.
+`Host` and `Include` control parsing. Strict parsing rejects `Match` and unknown keywords by default.
+
+Applications can use these settings when configuring an SSH connection.
 
 - **AddKeysToAgent**: you can use this attribute add keys to the SSH agent
 - **BindAddress**: you can use this attribute to bind the socket to a certain address
 - **BindInterface**: you can use this attribute to bind the socket to a certain network interface
 - **CASignatureAlgorithms**: you can use this attribute to handle CA certificates
-- **CertificateFile**: you can use this attribute to parse the certificate file in case is necessary
+- **CertificateFile**: you can use this attribute to parse the certificate files in case is necessary
 - **Ciphers**: you can use this attribute to set preferred methods with the session method
   `session.method_pref(MethodType::CryptCs, ...)` and `session.method_pref(MethodType::CryptSc, ...)`
 - **Compression**: you can use this attribute to set whether compression is enabled with `session.set_compress(value)`
@@ -75,8 +79,16 @@ invalid configuration will result in a parsing error.
 - **UseKeychain**: (macos only) used to tell whether to use keychain to decrypt ssh keys
 - **User**: you can use this method to resolve the user to use to log in as
 
-`HostParams::remote_forward` is a vector because OpenSSH permits multiple forwarding directives. A `RemoteForward` with
-no destination represents SOCKS proxy mode; otherwise its destination identifies the local host and port or Unix socket.
+All three forwarding fields preserve repeated directives in configuration order.
+
+- `remote_forward` stores a remote listener and an optional local destination. Omitting the destination enables SOCKS
+  proxy mode.
+- `local_forward` stores a local listener and a required remote destination.
+- `dynamic_forward` stores only the local SOCKS listener.
+
+Options with a fixed set of values are enums, such as `StrictHostKeyChecking` and `TcpKeepAlive`. Options that OpenSSH
+collects from every matching `Host` block, such as `IdentityFile` and `CertificateFile`, are appended.
+`SendEnv` entries are processed in order. A pattern prefixed with `-` removes matching entries already collected.
 
 ### Missing features
 
@@ -91,7 +103,7 @@ First of all, add ssh2-config to your dependencies
 
 ```toml
 [dependencies]
-ssh2-config = "0.8"
+ssh2-config = "0.10"
 ```
 
 then parse the configuration
@@ -118,13 +130,17 @@ then you can use the parsed parameters to configure the session:
 
 ```rust
 use ssh2::Session;
-use ssh2_config::HostParams;
+use ssh2_config::{HostParams, TcpKeepAlive};
 
 fn configure_session(session: &mut Session, params: &HostParams) {
     if let Some(compress) = params.compression {
         session.set_compress(compress);
     }
-    if params.tcp_keep_alive.unwrap_or(false) && params.server_alive_interval.is_some() {
+    if matches!(
+        params.tcp_keep_alive,
+        Some(TcpKeepAlive::Yes | TcpKeepAlive::All)
+    ) && params.server_alive_interval.is_some()
+    {
         let interval = params.server_alive_interval.unwrap().as_secs() as u32;
         session.set_keepalive(true, interval);
     }
@@ -187,12 +203,10 @@ fn auth_with_rsakey(
 }
 ```
 
-### Reading unsupported fields
+### Options OpenSSH ignores
 
-As outlined above, ssh2-config does not support all parameters available in the man page of the SSH configuration file.
-
-If you require these fields you may still access them through the `unsupported_fields` field on the `HostParams`
-structure like this:
+OpenSSH accepts some keywords and ignores them, such as the deprecated ones. ssh2-config parses them too, and keeps
+their arguments in the `unsupported_fields` field of `HostParams`, so they never fail parsing:
 
 ```rust
 use std::fs::File;
@@ -204,12 +218,12 @@ fn main() {
     let mut reader =
         BufReader::new(File::open(config_path).expect("Could not open configuration file"));
     let config = SshConfig::default()
-        .parse(&mut reader, ParseRule::ALLOW_UNSUPPORTED_FIELDS)
+        .parse(&mut reader, ParseRule::STRICT)
         .expect("Failed to parse configuration");
 
     // Query attributes for a certain host
     let params = config.query("192.168.1.2");
-    let forwards = params.unsupported_fields.get("dynamicforward");
+    let cipher = params.unsupported_fields.get("cipher");
 }
 ```
 
@@ -277,7 +291,8 @@ the list.
 
 ## Configuring default algorithms
 
-To reload algos, build ssh2-config with `reload-ssh-algo` feature enabled.
+Run `just generate_openssh_sources` to refresh the default algorithms, recognised keywords, and typed host options from
+the pinned OpenSSH release. Run `just check_openssh_sources` to verify the generated files.
 
 When you invoke `SshConfig::default`, the default algorithms are set from OpenSSH source code, which can be found
 here: <https://docs.rs/ssh2_config/latest/ssh2_config/fn.default_openssh_algorithms.html>.

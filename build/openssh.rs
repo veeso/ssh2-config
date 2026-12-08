@@ -6,7 +6,7 @@ use crate::define_parser::parse_defines;
 /// The tag of the OpenSSH version to use for cloning the repository.
 ///
 /// See <https://github.com/openssh/openssh-portable/tags> for available tags.
-const OPENSSH_TAG: &str = "V_10_6_P2";
+pub const OPENSSH_TAG: &str = "V_10_6_P2";
 
 /// Default algorithms for ssh.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -19,7 +19,8 @@ pub struct MyPrefs {
     pub pubkey_accepted_algorithms: Vec<String>,
 }
 
-pub fn get_my_prefs() -> anyhow::Result<MyPrefs> {
+/// Clone OpenSSH at [`OPENSSH_TAG`] and return the directory holding its sources.
+pub fn clone_openssh() -> anyhow::Result<PathBuf> {
     let out_dir = std::env::var_os("OUT_DIR")
         .map(|s| PathBuf::from(s).join("openssh"))
         .ok_or_else(|| anyhow::anyhow!("OUT_DIR not set"))?;
@@ -29,9 +30,14 @@ pub fn get_my_prefs() -> anyhow::Result<MyPrefs> {
     std::fs::remove_dir_all(&build_dir).ok();
     std::fs::create_dir_all(&inner_dir).ok();
 
-    clone_openssh(&inner_dir)?;
+    clone_repository(&inner_dir)?;
 
-    let my_proposal_path = inner_dir.join("myproposal.h");
+    Ok(inner_dir)
+}
+
+/// Read the default algorithms from the OpenSSH sources in `src_dir`.
+pub fn get_my_prefs(src_dir: &Path) -> anyhow::Result<MyPrefs> {
+    let my_proposal_path = src_dir.join("myproposal.h");
 
     let reader = std::io::BufReader::new(std::fs::File::open(my_proposal_path)?);
     let defines = parse_defines(reader)?;
@@ -76,7 +82,7 @@ pub fn get_my_prefs() -> anyhow::Result<MyPrefs> {
     })
 }
 
-fn clone_openssh(path: &Path) -> anyhow::Result<()> {
+fn clone_repository(path: &Path) -> anyhow::Result<()> {
     let repo_url = "https://github.com/openssh/openssh-portable.git";
     let repo = git2::Repository::clone(repo_url, path)?;
 
