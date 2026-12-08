@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## 0.9.2
+
+Released on 2026-12-08
+
+### Fixed
+
+- **parser:** recognise every openssh 10.6p2 client keyword
+
+> Valid OpenSSH options such as WarnWeakCrypto were rejected as unknown fields because the keyword catalog had fallen behind OpenSSH. The catalog now matches the readconf.c keyword table at V_10_6_P2: new options and legacy keywords are recognised as unsupported fields, OpenSSH aliases such as KeepAlive and IdentityFile2 set the same value as their canonical keyword, and the misspelled CanonicalizeFallbackLocal and SecurityKeyProvider keywords are corrected. Match is still rejected until it is supported.
+
 ## 0.9.1
 
 Released on 2026-12-06

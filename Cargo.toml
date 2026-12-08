@@ -1,6 +1,6 @@
 [package]
 name = "ssh2-config"
-version = "0.9.1"
+version = "0.9.2"
 authors = ["Christian Visintin <christian.visintin@veeso.dev>"]
 build = "build/main.rs"
 categories = ["network-programming"]
